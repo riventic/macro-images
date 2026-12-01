@@ -1,8 +1,8 @@
 diff --git a/crates/agent/src/model/router.rs b/crates/agent/src/model/router.rs
-index a7c24dd9..fe778455 100644
+index decff219a..21c868a8b 100644
 --- a/crates/agent/src/model/router.rs
 +++ b/crates/agent/src/model/router.rs
-@@ -54,9 +54,6 @@ env_var! {
+@@ -55,9 +55,6 @@ env_var! {
      struct ApiKeys {
          AnthropicApiKey,
          OpenaiApiKey,
@@ -12,7 +12,7 @@ index a7c24dd9..fe778455 100644
          GoogleGenerativeAiApiKey
      }
  }
-@@ -75,6 +72,11 @@ const CEREBRAS_BASE_URL: &str = "https://api.cerebras.ai/v1";
+@@ -76,6 +73,11 @@ const CEREBRAS_BASE_URL: &str = "https://api.cerebras.ai/v1";
  const FIREWORKS_PROVIDER: &str = "fireworks";
  /// Fireworks inference endpoint (OpenAI-compatible Chat Completions API).
  const FIREWORKS_BASE_URL: &str = "https://api.fireworks.ai/inference/v1";
@@ -24,7 +24,7 @@ index a7c24dd9..fe778455 100644
  /// Provider segment Google Gemini is registered under (native GenerateContent).
  const GOOGLE_PROVIDER: &str = "google";
  /// Output cap for OpenAI-compatible Chat Completions hosts, whose limits
-@@ -410,8 +412,11 @@ impl<H: HttpClientExt + Clone + 'static> ModelRouter<H> {
+@@ -420,8 +422,11 @@ impl<H: HttpClientExt + Clone + 'static> ModelRouter<H> {
  impl ModelRouter {
      /// Build a router with the built-in providers from the environment.
      ///
@@ -38,7 +38,7 @@ index a7c24dd9..fe778455 100644
      /// `with_openai_provider` on the returned router to add more.
      pub fn try_from_env() -> Result<ModelRouter<MeteredHttpClient>, AgentError> {
          let env = ApiKeys::new()?;
-@@ -451,14 +456,21 @@ impl ModelRouter {
+@@ -464,14 +469,21 @@ impl ModelRouter {
                  WireProtocol::Gemini,
              ))
              .build()?;
@@ -69,11 +69,11 @@ index a7c24dd9..fe778455 100644
  
      /// The process-wide full router, built from the environment on first use.
 diff --git a/crates/agent_inmem/src/domain/models.rs b/crates/agent_inmem/src/domain/models.rs
-index 191d007b..4348cb40 100644
+index 70fa995d1..9f669f5cd 100644
 --- a/crates/agent_inmem/src/domain/models.rs
 +++ b/crates/agent_inmem/src/domain/models.rs
-@@ -42,6 +42,69 @@ pub const ROUTED_MODELS: &[(&str, &str)] = &[
-     ("google/gemini-3.8-flash", "Gemini 3.8 Flash"),
+@@ -46,6 +46,69 @@ const GEMINI_4_MODELS: &[(&str, &str)] = &[
+     (GEMINI_4_CARBON, "Gemini 4 Carbon"),
  ];
  
 +/// A model the deployment's Melious key serves, discovered at container start.
@@ -142,36 +142,34 @@ index 191d007b..4348cb40 100644
  /// House name for an advertised id, or the id itself when the catalog has
  /// none (closed chat models keep their frontend names).
  #[must_use]
-@@ -52,7 +115,8 @@ pub fn display_name(id: &str) -> &str {
+@@ -57,16 +120,24 @@ pub fn display_name(id: &str) -> &str {
          .unwrap_or(id)
  }
  
--/// Auto, then the closed chat models, then the routed extras, in picker order.
-+/// Auto, then the closed chat models, then the routed extras whose provider is
-+/// configured, then the discovered Melious models, in picker order.
+-/// Auto, the closed chat catalog, then the provisioned routed models.
++/// Auto, the closed chat catalog, then the provisioned routed models whose
++/// provider is configured, the discovered Melious models, then Gemini 4.
  #[must_use]
- pub fn advertised_models() -> &'static [&'static str] {
-     static MODELS: OnceLock<Vec<&'static str>> = OnceLock::new();
-@@ -62,10 +126,17 @@ pub fn advertised_models() -> &'static [&'static str] {
-             models.push(AUTO_MODEL);
-             models.extend_from_slice(CHAT_MODELS);
-             for (model, _) in ROUTED_MODELS {
--                if !models.contains(model) {
-+                if !models.contains(model) && provider_available(model) {
-                     models.push(model);
-                 }
-             }
-+            if provider_available("melious/") {
-+                for model in melious_models() {
-+                    if !models.contains(&model.id) {
-+                        models.push(model.id);
-+                    }
-+                }
+ pub fn advertised_models(gemini_4_models: &[&'static str]) -> Vec<&'static str> {
+     let mut models = vec![AUTO_MODEL];
+     models.extend_from_slice(CHAT_MODELS);
+     for (model, _) in ROUTED_MODELS {
+-        if !models.contains(model) {
++        if !models.contains(model) && provider_available(model) {
+             models.push(model);
+         }
+     }
++    if provider_available("melious/") {
++        for model in melious_models() {
++            if !models.contains(&model.id) {
++                models.push(model.id);
 +            }
-             models
-         })
-         .as_slice()
-@@ -95,7 +166,7 @@ pub fn supports_images(id: &str) -> Option<bool> {
++        }
++    }
+     models.extend_from_slice(gemini_4_models);
+     models
+ }
+@@ -97,7 +168,7 @@ pub fn supports_images(id: &str) -> Option<bool> {
          "fireworks/glm-5p3"
          | "fireworks/nemotron-lightning-3p5-30b-a3b"
          | "cerebras/gpt-oss-120b" => Some(false),
@@ -180,7 +178,7 @@ index 191d007b..4348cb40 100644
      }
  }
  
-@@ -127,7 +198,7 @@ pub fn context_window(id: &str) -> Option<u64> {
+@@ -130,7 +201,7 @@ pub fn context_window(id: &str) -> Option<u64> {
          "fireworks/nemotron-lightning-3p5-30b-a3b" => 262_000,
          "fireworks/muse-glimmer-30b" => 131_000,
          "cerebras/gpt-oss-120b" => 131_072,
@@ -190,7 +188,7 @@ index 191d007b..4348cb40 100644
  }
  
 diff --git a/crates/agent_inmem/src/domain/models/test.rs b/crates/agent_inmem/src/domain/models/test.rs
-index 67f71bbe..faaad9b5 100644
+index 6d86e436f..b920028a0 100644
 --- a/crates/agent_inmem/src/domain/models/test.rs
 +++ b/crates/agent_inmem/src/domain/models/test.rs
 @@ -1,4 +1,6 @@
@@ -198,10 +196,10 @@ index 67f71bbe..faaad9b5 100644
 +use super::{
 +    AUTO_MODEL, ROUTED_MODELS, advertised_models, display_name, provider_available, resolve,
 +};
+ use agent::{GEMINI_4_CARBON, GEMINI_4_NEON};
  use chat::domain::models::CHAT_MODELS;
  
- #[test]
-@@ -13,15 +15,16 @@ fn advertised_models_lead_with_auto_then_chat_then_routed() {
+@@ -14,15 +16,16 @@ fn advertised_models_lead_with_auto_then_chat_then_routed() {
      );
      assert_eq!(models[0], AUTO_MODEL);
      assert_eq!(&models[1..=CHAT_MODELS.len()], CHAT_MODELS);
