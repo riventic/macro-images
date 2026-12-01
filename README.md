@@ -50,7 +50,7 @@ Binaries in `macro-services`: `agent_harness_service`, `authentication_service`,
 | Job | Token | Does |
 |---|---|---|
 | `resolve` | `packages: read` | tag → commit SHA; lists the groups to build |
-| `services-build` | `contents: read` | compiles the binaries (sccache on the Actions cache; 24 GB swap), uploads an artifact and the `cargo --timings` report (`services-cargo-timings`, 30 days) |
+| `services-build` | `contents: read` | one job per binary (matrix; one 16 GB runner each, shared crates through sccache on the Actions cache), uploads the binary and its `cargo --timings` report (`services-cargo-timings-<bin>`, 30 days) |
 | `services-image` | `packages: write` | packages the artifact, checks every binary's shared libraries, pushes |
 | `node-images` | `packages: write` | builds upstream Dockerfiles in BuildKit, pushes |
 | `web-build` | `contents: read` | builds the bundle, uploads an artifact |
