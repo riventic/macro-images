@@ -681,7 +681,9 @@ jobs:
           docker run --rm --network init-test -e DATABASE_URL="$url" macro-init:test migrate
           # Second run must be a no-op.
           docker run --rm --network init-test -e DATABASE_URL="$url" macro-init:test migrate
-          docker run --rm macro-init:test kafka-topics | head -3
+          # sed reads to the end: `head` closes the pipe early, and the writer's
+          # EPIPE fails the step under pipefail once the list is long enough.
+          docker run --rm macro-init:test kafka-topics | sed -n 1,3p
           docker run --rm macro-init:test version
           docker rm -f pg >/dev/null
       - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
