@@ -116,6 +116,9 @@ jobs:
           - document_storage_service
           - document_upload_finalizer_local_worker
           - email_service
+          # Live SSE streams + webhook ingestion; from v2026.12.7.0 it serves
+          # `/dss/events/*` and `/dss/webhook/events/stream` in place of DSS.
+          - event_stream_service
           - image_proxy_service
           - notification_service
           - pubsub_workers
@@ -123,8 +126,7 @@ jobs:
           - slack_import_worker
           - static_file_service
           - unfurl_service
-          # One-shot task-embedding backfill (patch 0004); task_dedup's default
-          # `backfill` feature builds it.
+          # One-shot task-embedding backfill (patch 0004), built by task_dedup_cli.
           - backfill_task_embeddings
     runs-on: ubuntu-24.04
     timeout-minutes: 350
@@ -422,18 +424,20 @@ jobs:
           shopt -s nullglob
           for p in ../images/patches/transcriber/*.patch; do
             echo "applying $p"
-            git apply --check --directory=services/transcription "$p"
-            git apply --directory=services/transcription "$p"
+            git apply --check --directory=services/transcription_service "$p"
+            git apply --directory=services/transcription_service "$p"
           done
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build (load for smoke test)
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
-          context: upstream/services/transcription
+          context: upstream/services/transcription_service
           load: true
           tags: macro-transcriber:test
-      - name: Smoke test — the agent and the on-prem STT import
-        run: docker run --rm -e SPEECH_SERVICE_URL=http://speech.invalid:8140 macro-transcriber:test python -c "import transcriber, onprem_stt"
+      - name: Smoke test — the agent and the on-prem STT import, unit tests pass
+        run: |
+          docker run --rm -e SPEECH_SERVICE_URL=http://speech.invalid:8140 macro-transcriber:test python -c "import transcriber, onprem_stt"
+          docker run --rm macro-transcriber:test python -m unittest -v test_transcriber
       - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
         with:
           registry: ghcr.io
@@ -442,7 +446,7 @@ jobs:
       - name: Push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
-          context: upstream/services/transcription
+          context: upstream/services/transcription_service
           push: true
           provenance: mode=max
           sbom: true
@@ -618,7 +622,7 @@ jobs:
           u=upstream
           m=stage/macro
           mkdir -p "$m/fusionauth"
-          cp -a "$u/crates/macro_db_client/migrations" "$m/migrations"
+          cp -a "$u/crates/macro_db/macro_db_client/migrations" "$m/migrations"
           cp "$u/.github/kafka-cluster-topics.json" "$m/kafka-topics.json"
           cp -a "$u/infra/stacks/fusionauth-instance/templates" "$m/fusionauth/templates"
           cp -a "$u/infra/stacks/opensearch/helpers" "$m/opensearch-helpers"

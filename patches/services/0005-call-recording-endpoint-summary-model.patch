@@ -1,8 +1,8 @@
-diff --git a/crates/agent/src/completion.rs b/crates/agent/src/completion.rs
-index 61eaae4ab..43c0e3e34 100644
---- a/crates/agent/src/completion.rs
-+++ b/crates/agent/src/completion.rs
-@@ -19,6 +19,13 @@ use rig_core::message::Message;
+diff --git a/crates/ai/primitives/agent_loop/src/completion.rs b/crates/ai/primitives/agent_loop/src/completion.rs
+index 6c879b2..6f4b4db 100644
+--- a/crates/ai/primitives/agent_loop/src/completion.rs
++++ b/crates/ai/primitives/agent_loop/src/completion.rs
+@@ -26,6 +26,13 @@ use {ai_usage_core::UsageContext, ai_usage_core::UsageRecorder};
  
  const ONE_SHOT_MAX_TOKENS: u64 = 16_000;
  
@@ -16,23 +16,24 @@ index 61eaae4ab..43c0e3e34 100644
  /// Send a system prompt + user message and return the model's text response.
  ///
  /// This is the simple, non-streaming path for one-shot tasks like
-diff --git a/crates/agent/src/lib.rs b/crates/agent/src/lib.rs
-index 7ae48dc75..9eddee892 100644
---- a/crates/agent/src/lib.rs
-+++ b/crates/agent/src/lib.rs
-@@ -26,6 +26,7 @@ pub use accumulator::StreamAccumulator;
+diff --git a/crates/ai/primitives/agent_loop/src/lib.rs b/crates/ai/primitives/agent_loop/src/lib.rs
+index b37fb4f..c2b5f98 100644
+--- a/crates/ai/primitives/agent_loop/src/lib.rs
++++ b/crates/ai/primitives/agent_loop/src/lib.rs
+@@ -28,7 +28,7 @@ pub use accumulator::StreamAccumulator;
  pub use agent_loop::{AgentLoop, Session};
  pub use completion::{
      complete, complete_about_image, complete_with_history, complete_with_history_and_params,
-+    is_routable,
+-    complete_without_truncation,
++    complete_without_truncation, is_routable,
  };
  pub use convert::{merge_consecutive_parts, to_rig_messages, to_rig_messages_limited};
  pub use error::AgentError;
-diff --git a/crates/call/src/domain/models.rs b/crates/call/src/domain/models.rs
-index 14135093a..73bd3c2da 100644
---- a/crates/call/src/domain/models.rs
-+++ b/crates/call/src/domain/models.rs
-@@ -414,6 +414,8 @@ pub struct EgressS3Config {
+diff --git a/crates/comms/call/core/src/models.rs b/crates/comms/call/core/src/models.rs
+index 838c2a4..dae4b72 100644
+--- a/crates/comms/call/core/src/models.rs
++++ b/crates/comms/call/core/src/models.rs
+@@ -589,6 +589,8 @@ pub struct EgressS3Config {
      pub access_key: String,
      /// AWS secret access key.
      pub secret: String,
@@ -41,7 +42,7 @@ index 14135093a..73bd3c2da 100644
  }
  
  impl fmt::Debug for EgressS3Config {
-@@ -423,6 +425,7 @@ impl fmt::Debug for EgressS3Config {
+@@ -598,6 +600,7 @@ impl fmt::Debug for EgressS3Config {
              .field("region", &self.region)
              .field("access_key", &"<redacted>")
              .field("secret", &"<redacted>")
@@ -49,11 +50,11 @@ index 14135093a..73bd3c2da 100644
              .finish()
      }
  }
-diff --git a/crates/call/src/domain/service/test.rs b/crates/call/src/domain/service/test.rs
-index cb4a97ae2..258f3546a 100644
---- a/crates/call/src/domain/service/test.rs
-+++ b/crates/call/src/domain/service/test.rs
-@@ -617,6 +617,7 @@ fn build_get_or_create_service<B: MacroEventBroker + Clone, Cn: ConnectionServic
+diff --git a/crates/comms/call/core/src/service/test.rs b/crates/comms/call/core/src/service/test.rs
+index ba80550..4280e82 100644
+--- a/crates/comms/call/core/src/service/test.rs
++++ b/crates/comms/call/core/src/service/test.rs
+@@ -736,6 +736,7 @@ fn build_get_or_create_service_with_rtc<B: MacroEventBroker + Clone, Cn: Connect
              region: "us-east-1".to_string(),
              access_key: "access-key".to_string(),
              secret: "secret".to_string(),
@@ -61,23 +62,23 @@ index cb4a97ae2..258f3546a 100644
          })
      } else {
          service
-diff --git a/crates/call/src/domain/service/test/channel_startup.rs b/crates/call/src/domain/service/test/channel_startup.rs
-index 835c26cb4..ce9fd9f1a 100644
---- a/crates/call/src/domain/service/test/channel_startup.rs
-+++ b/crates/call/src/domain/service/test/channel_startup.rs
-@@ -152,6 +152,7 @@ async fn channel_token_does_not_wait_for_media_or_recipient_notifications() {
+diff --git a/crates/comms/call/core/src/service/test/channel_startup.rs b/crates/comms/call/core/src/service/test/channel_startup.rs
+index d5f82d5..9581395 100644
+--- a/crates/comms/call/core/src/service/test/channel_startup.rs
++++ b/crates/comms/call/core/src/service/test/channel_startup.rs
+@@ -165,6 +165,7 @@ async fn channel_token_does_not_wait_for_media_or_recipient_notifications() {
          region: "test".into(),
          access_key: "test".into(),
          secret: "test".into(),
 +        endpoint: None,
      });
+     allow_live_recording(&mut background_repo);
      configure_repository_clone(&service.repo, background_repo);
-     let token = tokio::time::timeout(
-diff --git a/crates/call/src/domain/service/test/meeting_startup.rs b/crates/call/src/domain/service/test/meeting_startup.rs
-index a72234f67..e0293f58b 100644
---- a/crates/call/src/domain/service/test/meeting_startup.rs
-+++ b/crates/call/src/domain/service/test/meeting_startup.rs
-@@ -357,6 +357,7 @@ fn test_egress_config() -> EgressS3Config {
+diff --git a/crates/comms/call/core/src/service/test/meeting_startup.rs b/crates/comms/call/core/src/service/test/meeting_startup.rs
+index 3ff8327..c342687 100644
+--- a/crates/comms/call/core/src/service/test/meeting_startup.rs
++++ b/crates/comms/call/core/src/service/test/meeting_startup.rs
+@@ -363,6 +363,7 @@ fn test_egress_config() -> EgressS3Config {
          region: "test".into(),
          access_key: "test".into(),
          secret: "test".into(),
@@ -85,14 +86,14 @@ index a72234f67..e0293f58b 100644
      }
  }
  
-diff --git a/crates/call/src/outbound/ai_call_summarizer.rs b/crates/call/src/outbound/ai_call_summarizer.rs
-index 36777a753..7c70d0311 100644
---- a/crates/call/src/outbound/ai_call_summarizer.rs
-+++ b/crates/call/src/outbound/ai_call_summarizer.rs
+diff --git a/crates/comms/call/outbound/src/ai_call_summarizer.rs b/crates/comms/call/outbound/src/ai_call_summarizer.rs
+index 58ad3b3..dc5b932 100644
+--- a/crates/comms/call/outbound/src/ai_call_summarizer.rs
++++ b/crates/comms/call/outbound/src/ai_call_summarizer.rs
 @@ -122,12 +122,31 @@ const CALL_NAME_MAX_CHARS: usize = 80;
  #[derive(Clone)]
  pub struct AiCallSummarizer {
-     recorder: std::sync::Arc<dyn ai_usage::UsageRecorder>,
+     recorder: std::sync::Arc<dyn ai_usage_core::UsageRecorder>,
 +    /// Routing id of the model for the summary, the call name and the speakers.
 +    model: String,
  }
@@ -100,7 +101,7 @@ index 36777a753..7c70d0311 100644
  impl AiCallSummarizer {
 -    /// Create a new [`AiCallSummarizer`] that records usage via `recorder`.
 +    /// Create a new [`AiCallSummarizer`] on [`SUMMARIZATION_MODEL`] that records usage via `recorder`.
-     pub fn new(recorder: std::sync::Arc<dyn ai_usage::UsageRecorder>) -> Self {
+     pub fn new(recorder: std::sync::Arc<dyn ai_usage_core::UsageRecorder>) -> Self {
 -        Self { recorder }
 +        Self {
 +            recorder,
@@ -112,11 +113,11 @@ index 36777a753..7c70d0311 100644
 +    /// Fails when `model` routes to no registered provider: a completion on such an id
 +    /// falls back to the default model without an error.
 +    pub fn with_model(
-+        recorder: std::sync::Arc<dyn ai_usage::UsageRecorder>,
++        recorder: std::sync::Arc<dyn ai_usage_core::UsageRecorder>,
 +        model: String,
 +    ) -> anyhow::Result<Self> {
 +        anyhow::ensure!(
-+            agent::is_routable(&model)?,
++            agent_loop::is_routable(&model)?,
 +            "call summary model {model} routes to no registered provider"
 +        );
 +        Ok(Self { recorder, model })
@@ -126,7 +127,7 @@ index 36777a753..7c70d0311 100644
 @@ -143,7 +162,7 @@ impl CallSummarizer for AiCallSummarizer {
          let user_message = format_transcript_prompt(call_id, &transcript);
  
-         let raw = agent::complete(
+         let raw = agent_loop::complete(
 -            SUMMARIZATION_MODEL,
 +            &self.model,
              SUMMARIZATION_SYSTEM_PROMPT,
@@ -135,7 +136,7 @@ index 36777a753..7c70d0311 100644
 @@ -181,7 +200,7 @@ impl CallSummarizer for AiCallSummarizer {
          let user_message = format!("Summary:\n\n{summary_for_prompt}");
  
-         let raw = agent::complete(
+         let raw = agent_loop::complete(
 -            SUMMARIZATION_MODEL,
 +            &self.model,
              CALL_NAME_SYSTEM_PROMPT,
@@ -144,17 +145,17 @@ index 36777a753..7c70d0311 100644
 @@ -217,7 +236,7 @@ impl CallSummarizer for AiCallSummarizer {
          let user_message = format_custom_speakers_prompt(&transcript, &candidate_speakers);
  
-         let raw = agent::complete(
+         let raw = agent_loop::complete(
 -            SUMMARIZATION_MODEL,
 +            &self.model,
              CUSTOM_SPEAKER_SYSTEM_PROMPT,
              &user_message,
              self.recorder.as_ref(),
-diff --git a/crates/call/src/outbound/livekit_rtc_client.rs b/crates/call/src/outbound/livekit_rtc_client.rs
-index 12cf8f6e3..877cf0703 100644
---- a/crates/call/src/outbound/livekit_rtc_client.rs
-+++ b/crates/call/src/outbound/livekit_rtc_client.rs
-@@ -104,6 +104,10 @@ fn build_room_composite_egress_request(
+diff --git a/crates/comms/call/outbound/src/livekit_rtc_client.rs b/crates/comms/call/outbound/src/livekit_rtc_client.rs
+index a4d13e4..b109484 100644
+--- a/crates/comms/call/outbound/src/livekit_rtc_client.rs
++++ b/crates/comms/call/outbound/src/livekit_rtc_client.rs
+@@ -107,6 +107,10 @@ fn build_room_composite_egress_request(
              region: s3_config.region.clone(),
              access_key: s3_config.access_key.clone(),
              secret: s3_config.secret.clone(),
@@ -165,10 +166,10 @@ index 12cf8f6e3..877cf0703 100644
              ..Default::default()
          })),
          ..Default::default()
-diff --git a/crates/call/src/outbound/livekit_rtc_client/test.rs b/crates/call/src/outbound/livekit_rtc_client/test.rs
-index 882decb4b..9581be374 100644
---- a/crates/call/src/outbound/livekit_rtc_client/test.rs
-+++ b/crates/call/src/outbound/livekit_rtc_client/test.rs
+diff --git a/crates/comms/call/outbound/src/livekit_rtc_client/test.rs b/crates/comms/call/outbound/src/livekit_rtc_client/test.rs
+index 58492cf..6293edc 100644
+--- a/crates/comms/call/outbound/src/livekit_rtc_client/test.rs
++++ b/crates/comms/call/outbound/src/livekit_rtc_client/test.rs
 @@ -69,12 +69,42 @@ fn room_composite_egress_uses_speaker_layout() {
              region: "us-east-1".to_owned(),
              access_key: "test-access-key".to_owned(),
@@ -213,10 +214,10 @@ index 882decb4b..9581be374 100644
  async fn verify_access_token_round_trips_identity_and_room() {
      let client = client();
 diff --git a/services/document_storage_service/src/config.rs b/services/document_storage_service/src/config.rs
-index 24adf0668..61c78f0d7 100644
+index cf523b7..c2f483c 100644
 --- a/services/document_storage_service/src/config.rs
 +++ b/services/document_storage_service/src/config.rs
-@@ -83,6 +83,12 @@ maybe_env_vars! {
+@@ -84,6 +84,12 @@ maybe_env_vars! {
      /// used to build the ring-status URL included in VoIP push payloads.
      /// When unset, payloads omit the URL and native ring-status polling is off.
      pub struct CallRingStatusBaseUrl;
@@ -230,10 +231,10 @@ index 24adf0668..61c78f0d7 100644
      pub struct CallRecordingS3Bucket;
      /// AWS region for the call recording S3 bucket.
 diff --git a/services/document_storage_service/src/server.rs b/services/document_storage_service/src/server.rs
-index 3f17a62ae..dce3a7cd0 100644
+index c039332..8db155e 100644
 --- a/services/document_storage_service/src/server.rs
 +++ b/services/document_storage_service/src/server.rs
-@@ -884,6 +884,9 @@ async fn run_server() -> anyhow::Result<()> {
+@@ -1024,6 +1024,9 @@ async fn run_server() -> anyhow::Result<()> {
                  region: region.as_ref().to_string(),
                  access_key: access_key.as_ref().to_string(),
                  secret: secret.as_ref().to_string(),
@@ -243,16 +244,19 @@ index 3f17a62ae..dce3a7cd0 100644
              })
          }
          _ => None,
-@@ -918,9 +921,18 @@ async fn run_server() -> anyhow::Result<()> {
+@@ -1058,12 +1061,20 @@ async fn run_server() -> anyhow::Result<()> {
          recording_storage,
          config.livekit_server_url.as_ref(),
      )
 -    .with_summarizer(AiCallSummarizer::new(
--        ai_usage::pg_recorder_with_enforcement(db.clone(), config.enable_ai_usage_enforcement),
--    ));
+-        ai_usage_outbound::composition::pg_recorder_with_enforcement(
 +    .with_summarizer({
-+        let recorder =
-+            ai_usage::pg_recorder_with_enforcement(db.clone(), config.enable_ai_usage_enforcement);
++        let recorder = ai_usage_outbound::composition::pg_recorder_with_enforcement(
+             db.clone(),
+             config.enable_ai_usage_enforcement,
+-        ),
+-    ));
++        );
 +        // Unset or empty: upstream's model, and the router is built lazily as upstream does.
 +        match config::CallSummaryModel::new()
 +            .map(|model| model.as_ref().to_string())

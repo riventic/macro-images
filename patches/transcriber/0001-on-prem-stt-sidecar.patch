@@ -1,6 +1,6 @@
 diff --git a/onprem_stt.py b/onprem_stt.py
 new file mode 100644
-index 000000000..409ad048f
+index 0000000000..409ad048f6
 --- /dev/null
 +++ b/onprem_stt.py
 @@ -0,0 +1,204 @@
@@ -209,7 +209,7 @@ index 000000000..409ad048f
 +            stt.SpeechEvent(type=stt.SpeechEventType.FINAL_TRANSCRIPT, alternatives=[alt])
 +        )
 diff --git a/requirements.txt b/requirements.txt
-index d98ef6ba3..d9243f867 100644
+index d98ef6ba34..d9243f8673 100644
 --- a/requirements.txt
 +++ b/requirements.txt
 @@ -1,5 +1,5 @@
@@ -221,52 +221,64 @@ index d98ef6ba3..d9243f867 100644
  resemblyzer==0.1.4
  setuptools==80.10.2  # resemblyzer's webrtcvad dependency imports pkg_resources
 diff --git a/test_transcriber.py b/test_transcriber.py
-index 60a775e28..fea64bc25 100644
+index ce48048e00..5b4c4d5d89 100644
 --- a/test_transcriber.py
 +++ b/test_transcriber.py
-@@ -1,15 +1,23 @@
-+import asyncio
+@@ -1,22 +1,36 @@
+ import asyncio
 +import os
  import unittest
--from unittest.mock import patch, sentinel
+ from datetime import datetime, timedelta, timezone
 +from types import SimpleNamespace
-+from unittest.mock import AsyncMock, patch, sentinel
+ from unittest.mock import AsyncMock, MagicMock, patch, sentinel
  
 -import transcriber
+-from livekit.agents import StopResponse, UserStateChangedEvent, llm, stt
+-from livekit.agents.types import TimedString
 +# The image build imports transcriber.py without SPEECH_SERVICE_URL (`download-files`).
 +os.environ.pop("SPEECH_SERVICE_URL", None)
 +
 +import onprem_stt  # noqa: E402
 +import transcriber  # noqa: E402
-+from livekit.agents import APIStatusError, stt  # noqa: E402
++from livekit.agents import (  # noqa: E402
++    APIStatusError,
++    StopResponse,
++    UserStateChangedEvent,
++    llm,
++    stt,
++)
++from livekit.agents.types import TimedString  # noqa: E402
+ 
+ 
+ def make_transcriber(http_client=sentinel.http_client):
+     with (
+-        patch.object(transcriber.inference, "STT", return_value=sentinel.stt) as create_stt,
++        patch.object(transcriber, "SpeechSidecarSTT", return_value=sentinel.stt) as create_stt,
+         patch.object(transcriber.Agent, "__init__", return_value=None) as init_agent,
+     ):
+         agent = transcriber.Transcriber(
+             participant_identity="participant-id",
+             channel_id="channel-id",
+             http_client=http_client,
++            vad=sentinel.vad,
++            speech_service_url="http://speech.test:8140",
+         )
+     return agent, create_stt, init_agent
+ 
+@@ -84,15 +98,15 @@ def heard_speech_at(agent, at):
  
  
  class TranscriberConfigurationTest(unittest.TestCase):
--    def test_configures_multilingual_deepgram_transcription(self):
+-    def test_transcribes_with_assemblyai_detecting_the_language(self):
 +    def test_configures_on_prem_sidecar_transcription(self):
-         with (
-             patch.object(
--                transcriber.inference,
--                "STT",
-+                transcriber,
-+                "SpeechSidecarSTT",
-                 return_value=sentinel.stt,
-             ) as create_stt,
-             patch.object(transcriber.Agent, "__init__", return_value=None) as init_agent,
-@@ -18,19 +26,82 @@ class TranscriberConfigurationTest(unittest.TestCase):
-                 participant_identity="participant-id",
-                 channel_id="channel-id",
-                 http_client=sentinel.http_client,
-+                vad=sentinel.vad,
-+                speech_service_url="http://speech.test:8140",
-             )
+         _, create_stt, init_agent = make_transcriber()
  
 -        create_stt.assert_called_once()
 -        args, kwargs = create_stt.call_args
--        self.assertEqual(args, ("deepgram/nova-3",))
--        self.assertEqual(kwargs["language"], "multi")
--        self.assertTrue(kwargs["extra_kwargs"]["diarize"])
--        self.assertNotIn("detect_language", kwargs["extra_kwargs"])
+-        self.assertEqual(args, ("assemblyai/assemblyai-stt-3-7-realtime-agent",))
+-        # A language would turn off detection and code-switching.
+-        self.assertNotIn("language", kwargs)
+-        self.assertEqual(kwargs["extra_kwargs"]["max_turn_silence"], 1000)
 +        create_stt.assert_called_once_with(
 +            base_url="http://speech.test:8140",
 +            vad=sentinel.vad,
@@ -276,7 +288,8 @@ index 60a775e28..fea64bc25 100644
          init_agent.assert_called_once_with(
              instructions="Transcribe user speech.",
              stt=sentinel.stt,
-         )
+@@ -193,5 +207,66 @@ class DiarizedSpeakerTest(unittest.TestCase):
+         self.assertEqual(posted[1]["diarizedSpeakerId"], posted[0]["diarizedSpeakerId"])
  
  
 +def _stream(sidecar, sent):
@@ -343,18 +356,18 @@ index 60a775e28..fea64bc25 100644
  if __name__ == "__main__":
      unittest.main()
 diff --git a/transcriber.py b/transcriber.py
-index 5e7a86230..c94ede95a 100644
+index 6a2ec02ad5..744d34f6c1 100644
 --- a/transcriber.py
 +++ b/transcriber.py
-@@ -20,7 +20,6 @@ from livekit.agents import (
-     JobProcess,
+@@ -21,7 +21,6 @@ from livekit.agents import (
      StopResponse,
+     UserStateChangedEvent,
      cli,
 -    inference,
      llm,
      room_io,
      stt as stt_pkg,
-@@ -29,6 +28,8 @@ from livekit.agents import (
+@@ -30,6 +29,8 @@ from livekit.agents import (
  )
  from livekit.plugins import silero
  
@@ -363,7 +376,7 @@ index 5e7a86230..c94ede95a 100644
  # `resemblyzer` imports `webrtcvad`, which currently emits a noisy setuptools
  # `pkg_resources` deprecation warning once per worker process. It is not
  # actionable for the agent, so keep production logs focused on runtime issues.
-@@ -46,6 +47,7 @@ logger = logging.getLogger("macro-transcriber")
+@@ -47,6 +48,7 @@ logger = logging.getLogger("macro-transcriber")
  
  MACRO_API_URL = os.environ.get("MACRO_API_URL", "http://localhost:8080")
  INTERNAL_CALL_SECRET = os.environ.get("INTERNAL_CALL_SECRET", "")
@@ -371,7 +384,7 @@ index 5e7a86230..c94ede95a 100644
  
  # Cosine distance threshold for in-call Resemblyzer speaker clustering.
  # Lower = stricter / more new diarized ids; higher = looser / more reuse.
-@@ -155,27 +157,17 @@ class Transcriber(Agent):
+@@ -156,24 +158,17 @@ class Transcriber(Agent):
          participant_identity: str,
          channel_id: str,
          http_client: httpx.AsyncClient,
@@ -381,22 +394,19 @@ index 5e7a86230..c94ede95a 100644
      ):
          super().__init__(
              instructions="Transcribe user speech.",
+-            # No language: the model detects the spoken language and follows
+-            # speakers who switch languages mid-call. AssemblyAI advises
+-            # against listing languages unless they are known in advance.
+-            # The model punctuates and formats on its own.
 -            stt=inference.STT(
--                "deepgram/nova-3",
--                language="multi",
+-                "assemblyai/assemblyai-stt-3-7-realtime-agent",
 -                extra_kwargs={
--                    # ms of silence before Deepgram finalizes an utterance.
--                    # Library default is 25ms, which cuts hesitant speakers mid-thought.
--                    "endpointing": 400,
--                    "smart_format": False,
--                    "punctuate": True,
--                    "filler_words": True,
--                    "numerals": True,
--                    "interim_results": True,
--                    "no_delay": True,
--                    # Keep provider speaker labels as a fallback for very short
--                    # turns where Resemblyzer cannot produce a stable embedding.
--                    "diarize": True,
+-                    # ms of silence before the model must end a turn, even
+-                    # without terminal punctuation. Through LiveKit this
+-                    # model's default is shorter than AssemblyAI's API
+-                    # default of 1000, so short pauses end turns and split
+-                    # hesitant speakers mid-sentence.
+-                    "max_turn_silence": 1000,
 -                },
 +            stt=SpeechSidecarSTT(
 +                base_url=speech_service_url,
@@ -406,7 +416,7 @@ index 5e7a86230..c94ede95a 100644
              ),
          )
          self.participant_identity = participant_identity
-@@ -559,6 +551,8 @@ class MultiUserTranscriber:
+@@ -584,6 +579,8 @@ class MultiUserTranscriber:
                  participant_identity=participant.identity,
                  channel_id=self.ctx.room.name,
                  http_client=self.http_client,
@@ -415,7 +425,7 @@ index 5e7a86230..c94ede95a 100644
                  voice_encoder=self.ctx.proc.userdata.get("voice_encoder"),
              ),
              room=self.ctx.room,
-@@ -595,6 +589,9 @@ async def entrypoint(ctx: JobContext):
+@@ -620,6 +617,9 @@ async def entrypoint(ctx: JobContext):
  
  
  def prewarm(proc: JobProcess):
