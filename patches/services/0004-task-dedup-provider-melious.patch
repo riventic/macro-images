@@ -125,7 +125,7 @@ index 0d41f82..c78ee5d 100644
              .json(&json!({
                  "model": self.model,
 diff --git a/crates/projects/tasks/task_dedup/outbound/src/lib.rs b/crates/projects/tasks/task_dedup/outbound/src/lib.rs
-index 29db7fc..5dbe427 100644
+index 29db7fc..2d02963 100644
 --- a/crates/projects/tasks/task_dedup/outbound/src/lib.rs
 +++ b/crates/projects/tasks/task_dedup/outbound/src/lib.rs
 @@ -17,3 +17,90 @@ use task_dedup_core::service::TaskDedupService;
@@ -184,18 +184,18 @@ index 29db7fc..5dbe427 100644
 +    }
 +
 +    /// The reranker. Only [`Self::OpenAi`] uses `cohere_api_key`.
-+    pub fn reranker(self, cohere_api_key: &str) -> anyhow::Result<CohereReranker> {
++    pub fn reranker(self, cohere_api_key: &str) -> anyhow::Result<cohere::CohereReranker> {
 +        match self {
 +            Self::OpenAi => {
 +                anyhow::ensure!(
 +                    !cohere_api_key.trim().is_empty(),
 +                    "Cohere API key is required for task dedup reranking",
 +                );
-+                Ok(CohereReranker::new(cohere_api_key))
++                Ok(cohere::CohereReranker::new(cohere_api_key))
 +            }
 +            Self::Melious => {
 +                let (api_key, base_url) = melious_endpoint()?;
-+                Ok(CohereReranker::with_endpoint(
++                Ok(cohere::CohereReranker::with_endpoint(
 +                    api_key,
 +                    format!("{base_url}/rerank"),
 +                    MELIOUS_RERANK_MODEL,
