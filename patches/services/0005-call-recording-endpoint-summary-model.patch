@@ -86,6 +86,18 @@ index 3ff8327..c342687 100644
      }
  }
  
+diff --git a/crates/comms/call/core/src/service/test/recording.rs b/crates/comms/call/core/src/service/test/recording.rs
+index cfbff43..3f22c9b 100644
+--- a/crates/comms/call/core/src/service/test/recording.rs
++++ b/crates/comms/call/core/src/service/test/recording.rs
+@@ -131,6 +131,7 @@ fn egress_config() -> EgressS3Config {
+         region: "us-east-1".to_string(),
+         access_key: "access-key".to_string(),
+         secret: "secret".to_string(),
++        endpoint: None,
+     }
+ }
+ 
 diff --git a/crates/comms/call/outbound/src/ai_call_summarizer.rs b/crates/comms/call/outbound/src/ai_call_summarizer.rs
 index 58ad3b3..dc5b932 100644
 --- a/crates/comms/call/outbound/src/ai_call_summarizer.rs
@@ -213,6 +225,18 @@ index 58492cf..6293edc 100644
  #[tokio::test]
  async fn verify_access_token_round_trips_identity_and_room() {
      let client = client();
+diff --git a/crates/comms/call/outbound/src/pg_call_repo/test/scheduled_meeting_sessions.rs b/crates/comms/call/outbound/src/pg_call_repo/test/scheduled_meeting_sessions.rs
+index 657d042..29e416b 100644
+--- a/crates/comms/call/outbound/src/pg_call_repo/test/scheduled_meeting_sessions.rs
++++ b/crates/comms/call/outbound/src/pg_call_repo/test/scheduled_meeting_sessions.rs
+@@ -430,6 +430,7 @@ impl Harness {
+             region: "test".into(),
+             access_key: "test".into(),
+             secret: "test".into(),
++            endpoint: None,
+         })
+         .with_event_broker(events.clone());
+         Ok(Self {
 diff --git a/services/document_storage_service/src/config.rs b/services/document_storage_service/src/config.rs
 index cf523b7..c2f483c 100644
 --- a/services/document_storage_service/src/config.rs
