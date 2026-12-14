@@ -1,0 +1,172 @@
+diff --git a/crates/ai/primitives/universal_input/outbound/src/lib.rs b/crates/ai/primitives/universal_input/outbound/src/lib.rs
+index d7738fd..6031f4b 100644
+--- a/crates/ai/primitives/universal_input/outbound/src/lib.rs
++++ b/crates/ai/primitives/universal_input/outbound/src/lib.rs
+@@ -17,7 +17,22 @@ use universal_input_core::{
+ };
+ use {ai_usage_core::UsageContext, ai_usage_core::UsageRecorder};
+ 
+-const EXTRACTION_MODEL: &str = "fireworks/nemotron-lightning-3p5-30b-a3b";
++/// Upstream's extraction model.
++const DEFAULT_EXTRACTION_MODEL: &str = "fireworks/nemotron-lightning-3p5-30b-a3b";
++
++/// Routing id of the model every extractor here uses: `UNIVERSAL_INPUT_MODEL` when set
++/// (e.g. `melious/<id>`), else `DEFAULT_EXTRACTION_MODEL`. Read once. The id must
++/// route: an unroutable one falls back to the default model without an error, so the
++/// host checks it at start.
++pub fn extraction_model() -> &'static str {
++    static MODEL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
++        std::env::var("UNIVERSAL_INPUT_MODEL")
++            .ok()
++            .filter(|model| !model.is_empty())
++            .unwrap_or_else(|| DEFAULT_EXTRACTION_MODEL.to_owned())
++    });
++    &MODEL
++}
+ 
+ /// Tool-free Nemotron extraction through the shared model router and usage recorder.
+ pub struct AgentFieldExtractor {
+@@ -63,7 +78,7 @@ fn decode_suggestions(intent: InputIntent, fields: Value) -> Result<InputSuggest
+ impl AgentFieldExtractor {
+     #[tracing::instrument(name = "universal_input.content", skip_all, err, fields(
+         intent = ?input.intent,
+-        gen_ai.request.model = EXTRACTION_MODEL,
++        gen_ai.request.model = extraction_model(),
+         input.prompt_version = universal_input_core::telemetry::PROMPT_VERSION, input.recipe_version = universal_input_core::telemetry::RECIPE_VERSION,
+     ))]
+     async fn complete(
+@@ -84,7 +99,7 @@ impl AgentFieldExtractor {
+             &input.property_definitions,
+         ));
+         let result = complete_with_history_and_params(
+-            EXTRACTION_MODEL,
++            extraction_model(),
+             &system,
+             turns,
+             Some(json!({"reasoning_effort": "none", "temperature": 0,
+diff --git a/crates/ai/primitives/universal_input/outbound/src/temporal.rs b/crates/ai/primitives/universal_input/outbound/src/temporal.rs
+index 4a25cef..ccf2fa8 100644
+--- a/crates/ai/primitives/universal_input/outbound/src/temporal.rs
++++ b/crates/ai/primitives/universal_input/outbound/src/temporal.rs
+@@ -116,7 +116,7 @@ pub(super) fn require_explicit_fields(value: &mut Value) {
+ }
+ 
+ impl TemporalExtractor for AgentTemporalExtractor {
+-    #[tracing::instrument(name = "universal_input.temporal", skip_all, err, fields(intent = ?input.intent, model = super::EXTRACTION_MODEL, input.prompt_version = universal_input_core::telemetry::PROMPT_VERSION, input.recipe_version = universal_input_core::telemetry::RECIPE_VERSION))]
++    #[tracing::instrument(name = "universal_input.temporal", skip_all, err, fields(intent = ?input.intent, model = super::extraction_model(), input.prompt_version = universal_input_core::telemetry::PROMPT_VERSION, input.recipe_version = universal_input_core::telemetry::RECIPE_VERSION))]
+     async fn extract_temporal(
+         &self,
+         input: &ExtractInputRequest,
+@@ -133,7 +133,7 @@ impl TemporalExtractor for AgentTemporalExtractor {
+             description: None,
+         })
+         .map_err(|_| InputError::Extraction)?;
+-        let result = complete_with_history_and_params(super::EXTRACTION_MODEL, &system,
++        let result = complete_with_history_and_params(super::extraction_model(), &system,
+             vec![Message::user(json!({"draft":input.text}).to_string())],
+             Some(json!({ "reasoning_effort":"none", "temperature":0, "max_tokens":1500,
+                 "response_format":{"type":"json_schema","json_schema":{"name":"TemporalExpression","strict":true,"schema":schema}}
+diff --git a/crates/ai/primitives/universal_input/outbound/src/thread_due_date.rs b/crates/ai/primitives/universal_input/outbound/src/thread_due_date.rs
+index 2bea564..fe63f6d 100644
+--- a/crates/ai/primitives/universal_input/outbound/src/thread_due_date.rs
++++ b/crates/ai/primitives/universal_input/outbound/src/thread_due_date.rs
+@@ -114,7 +114,7 @@ impl ThreadFactExtractor for AgentThreadFactExtractor {
+         name = "universal_input.thread_facts",
+         skip_all,
+         err,
+-        fields(gen_ai.request.model = super::EXTRACTION_MODEL)
++        fields(gen_ai.request.model = super::extraction_model())
+     )]
+     async fn extract_thread_facts(
+         &self,
+@@ -134,7 +134,7 @@ impl ThreadFactExtractor for AgentThreadFactExtractor {
+             usage: Mutex::new(None),
+         };
+         let result = complete_with_history_and_params(
+-            super::EXTRACTION_MODEL,
++            super::extraction_model(),
+             &system,
+             vec![Message::user(Self::model_input(request))],
+             Some(json!({
+diff --git a/crates/ai/sessions/agent_session/outbound/src/activity_summarizer.rs b/crates/ai/sessions/agent_session/outbound/src/activity_summarizer.rs
+index bf39eaf..e71405a 100644
+--- a/crates/ai/sessions/agent_session/outbound/src/activity_summarizer.rs
++++ b/crates/ai/sessions/agent_session/outbound/src/activity_summarizer.rs
+@@ -9,13 +9,28 @@ use agent_session_core::activity_summary::{ActivityDigest, ActivitySummarizer};
+ use std::sync::Arc;
+ use {ai_usage_core::UsageContext, ai_usage_core::UsageRecorder};
+ 
+-/// Fast and cheap; already serving Command K's extraction.
+-const ACTIVITY_SUMMARY_MODEL: &str = "fireworks/nemotron-lightning-3p5-30b-a3b";
++/// Upstream's model: fast and cheap; already serving Command K's extraction.
++const DEFAULT_ACTIVITY_SUMMARY_MODEL: &str = "fireworks/nemotron-lightning-3p5-30b-a3b";
+ const ACTIVITY_SUMMARY_SYSTEM_PROMPT: &str = include_str!("activity_summarizer_prompt.md");
+ /// Longest line kept, in characters; the prompt asks for far less.
+ const MAX_SUMMARY_CHARS: usize = 60;
+ 
+-/// Summarizes with [`ACTIVITY_SUMMARY_MODEL`], recording usage through `recorder`.
++/// Routing id of the summary model: `ACTIVITY_SUMMARY_MODEL` when set (e.g.
++/// `melious/<id>`), else `DEFAULT_ACTIVITY_SUMMARY_MODEL`. Read once. The id must
++/// route: an unroutable one falls back to the default model without an error, so the
++/// host checks it at start.
++#[must_use]
++pub fn activity_summary_model() -> &'static str {
++    static MODEL: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
++        std::env::var("ACTIVITY_SUMMARY_MODEL")
++            .ok()
++            .filter(|model| !model.is_empty())
++            .unwrap_or_else(|| DEFAULT_ACTIVITY_SUMMARY_MODEL.to_owned())
++    });
++    &MODEL
++}
++
++/// Summarizes with [`activity_summary_model`], recording usage through `recorder`.
+ #[derive(Clone)]
+ pub struct NemotronActivitySummarizer {
+     recorder: Arc<dyn UsageRecorder>,
+@@ -34,7 +49,7 @@ impl ActivitySummarizer for NemotronActivitySummarizer {
+         name = "agent.session.activity_summary.complete",
+         skip_all,
+         err,
+-        fields(gen_ai.request.model = ACTIVITY_SUMMARY_MODEL)
++        fields(gen_ai.request.model = activity_summary_model())
+     )]
+     async fn summarize(
+         &self,
+@@ -47,7 +62,7 @@ impl ActivitySummarizer for NemotronActivitySummarizer {
+             "steps": digest.steps,
+         });
+         let response = complete_with_history_and_params(
+-            ACTIVITY_SUMMARY_MODEL,
++            activity_summary_model(),
+             ACTIVITY_SUMMARY_SYSTEM_PROMPT,
+             vec![Message::user(input.to_string())],
+             Some(serde_json::json!({
+diff --git a/services/agent_harness_service/src/lib.rs b/services/agent_harness_service/src/lib.rs
+index 88ca068..019a6fb 100644
+--- a/services/agent_harness_service/src/lib.rs
++++ b/services/agent_harness_service/src/lib.rs
+@@ -450,6 +450,23 @@ pub async fn run() -> anyhow::Result<()> {
+         config.ai_pricing(),
+         config.settlement_route()?,
+     );
++    // Command K and the activity summary line route by id; an id with no registered
++    // provider falls back to the default model without an error, so refuse it here.
++    for (name, model) in [
++        (
++            "UNIVERSAL_INPUT_MODEL",
++            universal_input_outbound::extraction_model(),
++        ),
++        (
++            "ACTIVITY_SUMMARY_MODEL",
++            agent_session_outbound::activity_summarizer::activity_summary_model(),
++        ),
++    ] {
++        anyhow::ensure!(
++            agent_loop::is_routable(model)?,
++            "{name} {model} routes to no registered provider"
++        );
++    }
+     let input_service = Arc::new(universal_input_core::UniversalInputService::new(
+         config
+             .typesafe_api_key

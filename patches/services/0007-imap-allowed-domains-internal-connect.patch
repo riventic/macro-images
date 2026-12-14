@@ -1,0 +1,222 @@
+diff --git a/crates/email/email/core/src/mailbox/imap_connection.rs b/crates/email/email/core/src/mailbox/imap_connection.rs
+index 75a4798..f1c0543 100644
+--- a/crates/email/email/core/src/mailbox/imap_connection.rs
++++ b/crates/email/email/core/src/mailbox/imap_connection.rs
+@@ -84,6 +84,8 @@ pub enum ImapConnectionError {
+     Disabled,
+     #[error("Verify this email address in Macro before connecting its mailbox")]
+     AddressUnverified,
++    #[error("Only addresses at this organization's domains can be connected")]
++    DomainNotAllowed,
+     #[error("This address is already connected through a different provider")]
+     ProviderConflict,
+     #[error("The inbox changed while connecting; retry")]
+@@ -200,6 +202,14 @@ fn is_private_relay<T: ReadEmailParts>(email: &T) -> bool {
+         .eq_ignore_ascii_case("privaterelay.appleid.com")
+ }
+ 
++/// Refuse an address outside `IMAP_ALLOWED_DOMAINS` when that list is set.
++fn check_allowed_domain(address: &str) -> Result<(), ImapConnectionError> {
++    match email_types::service::link::imap_address_allowed(address) {
++        Some(false) => Err(ImapConnectionError::DomainNotAllowed),
++        Some(true) | None => Ok(()),
++    }
++}
++
+ impl<R: ImapConnectionRepository, G: ImapConnectionGateway, F: ImapConnectionEnrollment>
+     ImapConnectionService<R, G, F>
+ {
+@@ -240,6 +250,7 @@ impl<R: ImapConnectionRepository, G: ImapConnectionGateway, F: ImapConnectionEnr
+         if is_private_relay(&input.email_address.0) {
+             return Err(ImapConnectionError::AddressUnverified);
+         }
++        check_allowed_domain(input.email_address.0.as_ref())?;
+         self.gateway.discover(actor, &input.email_address.0).await
+     }
+     #[tracing::instrument(skip_all, fields(connection.request_id = %input.request_id), err)]
+@@ -255,6 +266,7 @@ impl<R: ImapConnectionRepository, G: ImapConnectionGateway, F: ImapConnectionEnr
+         if is_private_relay(&input.email_address.0) {
+             return Err(ImapConnectionError::AddressUnverified);
+         }
++        check_allowed_domain(input.email_address.0.as_ref())?;
+         let attempt = match self.repository.attempt(&actor, input.request_id).await? {
+             Some(attempt) => {
+                 if input
+diff --git a/crates/types/models/email_types/src/email/service/link.rs b/crates/types/models/email_types/src/email/service/link.rs
+index dd4e42d..0b1e063 100644
+--- a/crates/types/models/email_types/src/email/service/link.rs
++++ b/crates/types/models/email_types/src/email/service/link.rs
+@@ -55,6 +55,31 @@ impl Link {
+ /// User rollout shared by the chooser and IMAP account enrollment.
+ pub const IMAP_CONNECTIONS_FLAG: &str = "enable-imap-connections";
+ 
++/// Whether `address` may connect over IMAP under `IMAP_ALLOWED_DOMAINS`, a
++/// comma-separated list of email domains read once. When set, the list
++/// replaces the [`IMAP_CONNECTIONS_FLAG`] rollout: `Some(true)` for an address
++/// at a listed domain, else `Some(false)`. `None` when unset or blank, which
++/// leaves the decision to the rollout flag.
++pub fn imap_address_allowed(address: &str) -> Option<bool> {
++    static DOMAINS: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
++        std::env::var("IMAP_ALLOWED_DOMAINS")
++            .unwrap_or_default()
++            .split(',')
++            .map(str::trim)
++            .filter(|domain| !domain.is_empty())
++            .map(str::to_owned)
++            .collect()
++    });
++    if DOMAINS.is_empty() {
++        return None;
++    }
++    Some(address.rsplit_once('@').is_some_and(|(_, domain)| {
++        DOMAINS
++            .iter()
++            .any(|allowed| domain.eq_ignore_ascii_case(allowed))
++    }))
++}
++
+ #[derive(Debug, Clone, Copy, ToSchema, Serialize, Deserialize, PartialEq, Eq)]
+ pub enum UserProvider {
+     Gmail,
+diff --git a/services/authentication_service/src/api/link/outlook.rs b/services/authentication_service/src/api/link/outlook.rs
+index 66ad572..85ec882 100644
+--- a/services/authentication_service/src/api/link/outlook.rs
++++ b/services/authentication_service/src/api/link/outlook.rs
+@@ -281,6 +281,11 @@ async fn connection_providers(
+             }
+         },
+         async {
++            if let Some(allowed) =
++                email_types::service::link::imap_address_allowed(user.email_str())
++            {
++                return allowed;
++            }
+             match flags {
+                 Some(flags) => flags
+                     .load(user)
+diff --git a/services/email_service/src/api/imap.rs b/services/email_service/src/api/imap.rs
+index 6f930df..ee51d1c 100644
+--- a/services/email_service/src/api/imap.rs
++++ b/services/email_service/src/api/imap.rs
+@@ -16,6 +16,7 @@ use macro_authorization_core::models::CredentialOrigin;
+ use macro_authorization_inbound::AccountHolderOrInternal;
+ use macro_authorization_inbound::MacroAuthorizationExtractor;
+ use macro_authorization_inbound::is_program_run;
++use macro_user_id::user_id::MacroUserIdStr;
+ use serde::Serialize;
+ use utoipa::ToSchema;
+ use uuid::Uuid;
+@@ -88,6 +89,7 @@ impl IntoResponse for ConnectionError {
+             ImapConnectionError::AddressUnverified => {
+                 (StatusCode::FORBIDDEN, Code::AddressUnverified)
+             }
++            ImapConnectionError::DomainNotAllowed => (StatusCode::FORBIDDEN, Code::Forbidden),
+             ImapConnectionError::ProviderConflict => (StatusCode::CONFLICT, Code::ProviderConflict),
+             ImapConnectionError::Changed => (StatusCode::CONFLICT, Code::ConnectionChanged),
+             ImapConnectionError::PaymentRequired => {
+@@ -239,18 +241,49 @@ pub(crate) async fn connect(
+     Json(input): Json<ImapConnectRequest>,
+ ) -> Result<Json<ImapConnectResponse>, ConnectionError> {
+     let user = authorization.authorization.user;
+-    authorize_connection_principal(&user.origin, user.attribution(), &headers)?;
+-    let link_id = ctx
+-        .imap_connections
+-        .connect(
++    let (actor, credential_owner) = if matches!(user.origin, CredentialOrigin::Internal) {
++        internal_connection_principal(&ctx, &user.macro_user_id, &input).await?
++    } else {
++        authorize_connection_principal(&user.origin, user.attribution(), &headers)?;
++        (
+             user.macro_user_id.clone(),
+-            &user.user_context.fusion_user_id.to_string(),
+-            input,
++            user.user_context.fusion_user_id.to_string(),
+         )
++    };
++    let link_id = ctx
++        .imap_connections
++        .connect(actor, &credential_owner, input)
+         .await?;
+     Ok(Json(ImapConnectResponse { link_id }))
+ }
+ 
++/// An internal service (the internal API key) may connect a user's own sign-in
++/// address for them, never another address. The stored user, not the request
++/// headers, names the owner and its FusionAuth id.
++async fn internal_connection_principal(
++    ctx: &ApiContext,
++    acting: &MacroUserIdStr<'static>,
++    input: &ImapConnectRequest,
++) -> Result<(MacroUserIdStr<'static>, String), ConnectionError> {
++    let (actor, credential_owner) = ctx
++        .imap_connections
++        .repository
++        .account(acting)
++        .await?
++        .ok_or(ImapConnectionError::Provider(
++            imap_engine_core::models::Error::NotFound,
++        ))?;
++    if !input
++        .email_address
++        .0
++        .as_ref()
++        .eq_ignore_ascii_case(actor.email_str())
++    {
++        return Err(ImapConnectionError::PersonRequired.into());
++    }
++    Ok((actor, credential_owner))
++}
++
+ fn authorize_connection_principal(
+     origin: &CredentialOrigin,
+     attribution: CredentialAttribution,
+diff --git a/services/email_service/src/outbound/imap_connection.rs b/services/email_service/src/outbound/imap_connection.rs
+index f664a8d..aaa5ca3 100644
+--- a/services/email_service/src/outbound/imap_connection.rs
++++ b/services/email_service/src/outbound/imap_connection.rs
+@@ -18,6 +18,35 @@ use uuid::Uuid;
+ #[derive(Clone)]
+ pub struct PgImapConnections(pub PgPool);
+ 
++impl PgImapConnections {
++    /// The stored Macro user id (its exact case) and FusionAuth user id for
++    /// `actor`, for a connection an internal service makes on the user's
++    /// behalf. `None` when no such user exists.
++    pub async fn account(
++        &self,
++        actor: &MacroUserIdStr<'_>,
++    ) -> Result<Option<(MacroUserIdStr<'static>, String)>, ImapConnectionError> {
++        let Some((id, owner)) = sqlx::query_as::<_, (String, Uuid)>(
++            r#"
++            SELECT id, macro_user_id
++            FROM "User"
++            WHERE lower(id) = lower($1)
++            ORDER BY id = $1 DESC
++            LIMIT 1
++            "#,
++        )
++        .bind(actor.as_ref())
++        .fetch_optional(&self.0)
++        .await
++        .map_err(failure)?
++        else {
++            return Ok(None);
++        };
++        let id = MacroUserIdStr::try_from(id).map_err(|_| ImapConnectionError::Unavailable)?;
++        Ok(Some((id, owner.to_string())))
++    }
++}
++
+ pub(super) fn failure(error: sqlx::Error) -> ImapConnectionError {
+     tracing::error!(error=?email_outbound::mailbox_pg::database_failure(&error),"IMAP connection persistence failed");
+     ImapConnectionError::Unavailable
+@@ -873,6 +902,9 @@ pub struct ImapEnrollment(pub Option<feature_flags_outbound::posthog::PostHogFea
+ impl ImapConnectionEnrollment for ImapEnrollment {
+     async fn enabled(&self, actor: &MacroUserIdStr<'_>) -> bool {
+         use feature_flags_core::FeatureFlags;
++        if let Some(allowed) = email_types::service::link::imap_address_allowed(actor.email_str()) {
++            return allowed;
++        }
+         let Some(flags) = &self.0 else { return false };
+         flags
+             .load(actor)

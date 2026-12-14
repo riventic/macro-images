@@ -1,8 +1,8 @@
-diff --git a/crates/agent/src/model/router.rs b/crates/agent/src/model/router.rs
-index decff219a..21c868a8b 100644
---- a/crates/agent/src/model/router.rs
-+++ b/crates/agent/src/model/router.rs
-@@ -55,9 +55,6 @@ env_var! {
+diff --git a/crates/ai/primitives/agent_loop/src/model/router.rs b/crates/ai/primitives/agent_loop/src/model/router.rs
+index 92b2c8a..6dec1bc 100644
+--- a/crates/ai/primitives/agent_loop/src/model/router.rs
++++ b/crates/ai/primitives/agent_loop/src/model/router.rs
+@@ -56,9 +56,6 @@ env_var! {
      struct ApiKeys {
          AnthropicApiKey,
          OpenaiApiKey,
@@ -12,7 +12,7 @@ index decff219a..21c868a8b 100644
          GoogleGenerativeAiApiKey
      }
  }
-@@ -76,6 +73,11 @@ const CEREBRAS_BASE_URL: &str = "https://api.cerebras.ai/v1";
+@@ -77,6 +74,11 @@ const CEREBRAS_BASE_URL: &str = "https://api.cerebras.ai/v1";
  const FIREWORKS_PROVIDER: &str = "fireworks";
  /// Fireworks inference endpoint (OpenAI-compatible Chat Completions API).
  const FIREWORKS_BASE_URL: &str = "https://api.fireworks.ai/inference/v1";
@@ -24,7 +24,7 @@ index decff219a..21c868a8b 100644
  /// Provider segment Google Gemini is registered under (native GenerateContent).
  const GOOGLE_PROVIDER: &str = "google";
  /// Output cap for OpenAI-compatible Chat Completions hosts, whose limits
-@@ -420,8 +422,11 @@ impl<H: HttpClientExt + Clone + 'static> ModelRouter<H> {
+@@ -428,8 +430,11 @@ impl<H: HttpClientExt + Clone + 'static> ModelRouter<H> {
  impl ModelRouter {
      /// Build a router with the built-in providers from the environment.
      ///
@@ -38,29 +38,40 @@ index decff219a..21c868a8b 100644
      /// `with_openai_provider` on the returned router to add more.
      pub fn try_from_env() -> Result<ModelRouter<MeteredHttpClient>, AgentError> {
          let env = ApiKeys::new()?;
-@@ -464,14 +469,21 @@ impl ModelRouter {
-                 WireProtocol::Gemini,
-             ))
-             .build()?;
+@@ -480,15 +485,32 @@ impl ModelRouter {
+                 .map_err(AgentError::from)
+         };
+         let gemini = build_gemini(None)?;
 -        ModelRouter::new(anthropic, openai)
 -            .with_gemini_client(gemini)
+-            .with_gemini_replay_client(Arc::new(move |replay| build_gemini(Some(replay))))
 -            .with_openai_provider(CEREBRAS_PROVIDER, CEREBRAS_BASE_URL, &env.cerebras_api_key)?
 -            .with_openai_provider(
--                FIREWORKS_PROVIDER,
--                FIREWORKS_BASE_URL,
--                &env.firework_api_key,
--            )
 +        let melious_base_url = macro_env_var::maybe_read_env("MELIOUS_BASE_URL")
 +            .unwrap_or_else(|| MELIOUS_BASE_URL.to_owned());
 +        let optional = [
-+            (CEREBRAS_PROVIDER, CEREBRAS_BASE_URL.to_owned(), "CEREBRAS_API_KEY"),
++            (
++                CEREBRAS_PROVIDER,
++                CEREBRAS_BASE_URL.to_owned(),
++                "CEREBRAS_API_KEY",
++            ),
 +            // Doppler name is `FIREWORK_API_KEY` (singular), from `shared_ai`.
-+            (FIREWORKS_PROVIDER, FIREWORKS_BASE_URL.to_owned(), "FIREWORK_API_KEY"),
++            (
+                 FIREWORKS_PROVIDER,
+-                FIREWORKS_BASE_URL,
+-                &env.firework_api_key,
+-            )
++                FIREWORKS_BASE_URL.to_owned(),
++                "FIREWORK_API_KEY",
++            ),
 +            (MELIOUS_PROVIDER, melious_base_url, "MELIOUS_API_KEY"),
 +        ];
-+        let mut router = ModelRouter::new(anthropic, openai).with_gemini_client(gemini);
++        let mut router = ModelRouter::new(anthropic, openai)
++            .with_gemini_client(gemini)
++            .with_gemini_replay_client(Arc::new(move |replay| build_gemini(Some(replay))));
 +        for (provider, base_url, key_var) in optional {
-+            if let Some(key) = macro_env_var::maybe_read_env(key_var).filter(|key| !key.is_empty()) {
++            if let Some(key) = macro_env_var::maybe_read_env(key_var).filter(|key| !key.is_empty())
++            {
 +                router = router.with_openai_provider(provider, &base_url, &key)?;
 +            }
 +        }
@@ -68,19 +79,19 @@ index decff219a..21c868a8b 100644
      }
  
      /// The process-wide full router, built from the environment on first use.
-diff --git a/crates/agent_inmem/src/domain/models.rs b/crates/agent_inmem/src/domain/models.rs
-index 70fa995d1..5cdc401f7 100644
---- a/crates/agent_inmem/src/domain/models.rs
-+++ b/crates/agent_inmem/src/domain/models.rs
+diff --git a/crates/ai/sessions/agent_inmem/core/src/models.rs b/crates/ai/sessions/agent_inmem/core/src/models.rs
+index 3e4e1f4..88bbe78 100644
+--- a/crates/ai/sessions/agent_inmem/core/src/models.rs
++++ b/crates/ai/sessions/agent_inmem/core/src/models.rs
 @@ -1,5 +1,7 @@
  //! Models the in-memory Macro agent advertises over ACP.
  
 +use std::sync::OnceLock;
 +
- use agent::{GEMINI_4_CARBON, GEMINI_4_NEON};
- use chat::domain::models::CHAT_MODELS;
+ use agent_loop::{GEMINI_4_CARBON, GEMINI_4_NEON};
+ use ai_chat_core::models::CHAT_MODELS;
  
-@@ -46,6 +48,69 @@ const GEMINI_4_MODELS: &[(&str, &str)] = &[
+@@ -46,6 +48,76 @@ const GEMINI_4_MODELS: &[(&str, &str)] = &[
      (GEMINI_4_CARBON, "Gemini 4 Carbon"),
  ];
  
@@ -120,11 +131,18 @@ index 70fa995d1..5cdc401f7 100644
 +                    _ => None,
 +                };
 +                let Some((wire, context_window, supports_images)) = parsed else {
-+                    tracing::error!(line, "MELIOUS_MODELS: line dropped, want `<id> <window> <0|1>`");
++                    tracing::error!(
++                        line,
++                        "MELIOUS_MODELS: line dropped, want `<id> <window> <0|1>`"
++                    );
 +                    return None;
 +                };
 +                let id: &'static str = Box::leak(format!("melious/{wire}").into_boxed_str());
-+                Some(MeliousModel { id, context_window, supports_images })
++                Some(MeliousModel {
++                    id,
++                    context_window,
++                    supports_images,
++                })
 +            })
 +            .collect()
 +    })
@@ -150,7 +168,7 @@ index 70fa995d1..5cdc401f7 100644
  /// House name for an advertised id, or the id itself when the catalog has
  /// none (closed chat models keep their frontend names).
  #[must_use]
-@@ -57,16 +122,24 @@ pub fn display_name(id: &str) -> &str {
+@@ -57,16 +129,24 @@ pub fn display_name(id: &str) -> &str {
          .unwrap_or(id)
  }
  
@@ -177,7 +195,7 @@ index 70fa995d1..5cdc401f7 100644
      models.extend_from_slice(gemini_4_models);
      models
  }
-@@ -97,7 +170,7 @@ pub fn supports_images(id: &str) -> Option<bool> {
+@@ -97,7 +177,7 @@ pub fn supports_images(id: &str) -> Option<bool> {
          "fireworks/glm-5p3"
          | "fireworks/nemotron-lightning-3p5-30b-a3b"
          | "cerebras/gpt-oss-120b" => Some(false),
@@ -186,7 +204,7 @@ index 70fa995d1..5cdc401f7 100644
      }
  }
  
-@@ -130,7 +203,7 @@ pub fn context_window(id: &str) -> Option<u64> {
+@@ -130,7 +210,7 @@ pub fn context_window(id: &str) -> Option<u64> {
          "fireworks/nemotron-lightning-3p5-30b-a3b" => 262_000,
          "fireworks/muse-glimmer-30b" => 131_000,
          "cerebras/gpt-oss-120b" => 131_072,
@@ -195,31 +213,25 @@ index 70fa995d1..5cdc401f7 100644
      })
  }
  
-diff --git a/crates/agent_inmem/src/domain/models/test.rs b/crates/agent_inmem/src/domain/models/test.rs
-index 6d86e436f..b920028a0 100644
---- a/crates/agent_inmem/src/domain/models/test.rs
-+++ b/crates/agent_inmem/src/domain/models/test.rs
+diff --git a/crates/ai/sessions/agent_inmem/core/src/models/test.rs b/crates/ai/sessions/agent_inmem/core/src/models/test.rs
+index ab43c84..4d3d3b4 100644
+--- a/crates/ai/sessions/agent_inmem/core/src/models/test.rs
++++ b/crates/ai/sessions/agent_inmem/core/src/models/test.rs
 @@ -1,4 +1,6 @@
 -use super::{AUTO_MODEL, ROUTED_MODELS, advertised_models, display_name, resolve};
 +use super::{
 +    AUTO_MODEL, ROUTED_MODELS, advertised_models, display_name, provider_available, resolve,
 +};
- use agent::{GEMINI_4_CARBON, GEMINI_4_NEON};
- use chat::domain::models::CHAT_MODELS;
+ use agent_loop::{GEMINI_4_CARBON, GEMINI_4_NEON};
+ use ai_chat_core::models::CHAT_MODELS;
  
-@@ -14,15 +16,16 @@ fn advertised_models_lead_with_auto_then_chat_then_routed() {
+@@ -14,14 +16,19 @@ fn advertised_models_lead_with_auto_then_chat_then_routed() {
      );
      assert_eq!(models[0], AUTO_MODEL);
      assert_eq!(&models[1..=CHAT_MODELS.len()], CHAT_MODELS);
 -    assert_eq!(
 -        &models[CHAT_MODELS.len() + 1..],
 -        ROUTED_MODELS
--            .iter()
--            .map(|(model, _)| *model)
--            .filter(|model| *model != AUTO_MODEL && !CHAT_MODELS.contains(model))
--            .collect::<Vec<_>>()
--            .as_slice()
--    );
 +    let routed = ROUTED_MODELS
 +        .iter()
 +        .map(|(model, _)| *model)
@@ -229,7 +241,14 @@ index 6d86e436f..b920028a0 100644
 +    let rest = &models[CHAT_MODELS.len() + 1..];
 +    assert_eq!(&rest[..routed.len()], routed.as_slice());
 +    // Discovered Melious models (MELIOUS_MODELS) follow the routed extras.
-+    assert!(rest[routed.len()..].iter().all(|model| model.starts_with("melious/")));
++    assert!(
++        rest[routed.len()..]
+             .iter()
+-            .map(|(model, _)| *model)
+-            .filter(|model| *model != AUTO_MODEL && !CHAT_MODELS.contains(model))
+-            .collect::<Vec<_>>()
+-            .as_slice()
++            .all(|model| model.starts_with("melious/"))
+     );
  }
  
- #[test]

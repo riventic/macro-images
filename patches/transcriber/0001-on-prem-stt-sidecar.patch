@@ -1,6 +1,6 @@
 diff --git a/onprem_stt.py b/onprem_stt.py
 new file mode 100644
-index 000000000..409ad048f
+index 0000000000..409ad048f6
 --- /dev/null
 +++ b/onprem_stt.py
 @@ -0,0 +1,204 @@
@@ -209,7 +209,7 @@ index 000000000..409ad048f
 +            stt.SpeechEvent(type=stt.SpeechEventType.FINAL_TRANSCRIPT, alternatives=[alt])
 +        )
 diff --git a/requirements.txt b/requirements.txt
-index d98ef6ba3..d9243f867 100644
+index d98ef6ba34..d9243f8673 100644
 --- a/requirements.txt
 +++ b/requirements.txt
 @@ -1,5 +1,5 @@
@@ -221,52 +221,72 @@ index d98ef6ba3..d9243f867 100644
  resemblyzer==0.1.4
  setuptools==80.10.2  # resemblyzer's webrtcvad dependency imports pkg_resources
 diff --git a/test_transcriber.py b/test_transcriber.py
-index 60a775e28..fea64bc25 100644
+index ce48048e00..adbfcd0052 100644
 --- a/test_transcriber.py
 +++ b/test_transcriber.py
-@@ -1,15 +1,23 @@
-+import asyncio
+@@ -1,22 +1,35 @@
+ import asyncio
 +import os
  import unittest
--from unittest.mock import patch, sentinel
+ from datetime import datetime, timedelta, timezone
 +from types import SimpleNamespace
-+from unittest.mock import AsyncMock, patch, sentinel
+ from unittest.mock import AsyncMock, MagicMock, patch, sentinel
  
 -import transcriber
+-from livekit.agents import StopResponse, UserStateChangedEvent, llm, stt
+-from livekit.agents.types import TimedString
 +# The image build imports transcriber.py without SPEECH_SERVICE_URL (`download-files`).
 +os.environ.pop("SPEECH_SERVICE_URL", None)
 +
 +import onprem_stt  # noqa: E402
 +import transcriber  # noqa: E402
-+from livekit.agents import APIStatusError, stt  # noqa: E402
++from livekit.agents import (  # noqa: E402
++    APIStatusError,
++    StopResponse,
++    llm,
++    stt,
++)
++from livekit.agents.types import TimedString  # noqa: E402
  
  
+ def make_transcriber(http_client=sentinel.http_client):
+     with (
+-        patch.object(transcriber.inference, "STT", return_value=sentinel.stt) as create_stt,
++        patch.object(transcriber, "SpeechSidecarSTT", return_value=sentinel.stt) as create_stt,
+         patch.object(transcriber.Agent, "__init__", return_value=None) as init_agent,
+     ):
+         agent = transcriber.Transcriber(
+             participant_identity="participant-id",
+             channel_id="channel-id",
+             http_client=http_client,
++            vad=sentinel.vad,
++            speech_service_url="http://speech.test:8140",
+         )
+     return agent, create_stt, init_agent
+ 
+@@ -75,24 +88,16 @@ class Clock(datetime):
+         return cls.current
+ 
+ 
+-def heard_speech_at(agent, at):
+-    agent._on_user_state_changed(
+-        UserStateChangedEvent(
+-            old_state="listening", new_state="speaking", created_at=at.timestamp()
+-        )
+-    )
+-
+-
  class TranscriberConfigurationTest(unittest.TestCase):
--    def test_configures_multilingual_deepgram_transcription(self):
+-    def test_transcribes_with_assemblyai_detecting_the_language(self):
 +    def test_configures_on_prem_sidecar_transcription(self):
-         with (
-             patch.object(
--                transcriber.inference,
--                "STT",
-+                transcriber,
-+                "SpeechSidecarSTT",
-                 return_value=sentinel.stt,
-             ) as create_stt,
-             patch.object(transcriber.Agent, "__init__", return_value=None) as init_agent,
-@@ -18,19 +26,82 @@ class TranscriberConfigurationTest(unittest.TestCase):
-                 participant_identity="participant-id",
-                 channel_id="channel-id",
-                 http_client=sentinel.http_client,
-+                vad=sentinel.vad,
-+                speech_service_url="http://speech.test:8140",
-             )
+         _, create_stt, init_agent = make_transcriber()
  
 -        create_stt.assert_called_once()
 -        args, kwargs = create_stt.call_args
--        self.assertEqual(args, ("deepgram/nova-3",))
--        self.assertEqual(kwargs["language"], "multi")
--        self.assertTrue(kwargs["extra_kwargs"]["diarize"])
--        self.assertNotIn("detect_language", kwargs["extra_kwargs"])
+-        self.assertEqual(args, ("assemblyai/assemblyai-stt-3-7-realtime-agent",))
+-        # A language would turn off detection and code-switching.
+-        self.assertNotIn("language", kwargs)
+-        self.assertEqual(kwargs["extra_kwargs"]["max_turn_silence"], 1000)
 +        create_stt.assert_called_once_with(
 +            base_url="http://speech.test:8140",
 +            vad=sentinel.vad,
@@ -276,7 +296,88 @@ index 60a775e28..fea64bc25 100644
          init_agent.assert_called_once_with(
              instructions="Transcribe user speech.",
              stt=sentinel.stt,
-         )
+@@ -109,16 +114,14 @@ class SegmentTimingTest(unittest.TestCase):
+     def at(self, seconds):
+         return self.start + timedelta(seconds=seconds)
+ 
+-    def test_segment_starts_at_the_speech_onset_not_the_stream_start(self):
++    def test_segment_spans_the_utterances_vad_bounds(self):
+         http_client = recording_http_client()
+         agent, _, _ = make_transcriber(http_client)
+ 
+         async def run():
+-            # The participant is silent for 10 s, then speaks for 2 s; the
+-            # model reports the turn from the stream's offset 0.0.
+-            heard_speech_at(agent, self.at(10))
++            # The sidecar's one word spans the VAD utterance, 10 s to 12 s.
+             Clock.current = self.at(12)
+-            await receive_final(agent, final_transcript("bom dia a todos", 0.0, 12.0))
++            await receive_final(agent, final_transcript("bom dia a todos", 10.0, 12.0))
+             await complete_turn(agent, "bom dia a todos")
+ 
+         asyncio.run(run())
+@@ -127,47 +130,28 @@ class SegmentTimingTest(unittest.TestCase):
+         self.assertEqual(segment["startedAt"], self.at(10).isoformat())
+         self.assertEqual(segment["endedAt"], self.at(12).isoformat())
+ 
+-    def test_noise_before_the_turn_does_not_become_its_start(self):
++    def test_turn_keeps_its_length_when_the_next_turn_starts_during_decoding(self):
+         http_client = recording_http_client()
+         agent, _, _ = make_transcriber(http_client)
+ 
+         async def run():
+-            # A cough at 5 s trips VAD but yields no text; speech starts at 10 s.
+-            heard_speech_at(agent, self.at(5))
+-            heard_speech_at(agent, self.at(10))
+-            Clock.current = self.at(12)
+-            await receive_final(agent, final_transcript("bom dia a todos", 0.0, 12.0))
+-            await complete_turn(agent, "bom dia a todos")
+-
+-        asyncio.run(run())
+-
+-        [segment] = posted_segments(http_client)
+-        self.assertEqual(segment["startedAt"], self.at(10).isoformat())
+-
+-    def test_next_turns_onset_heard_before_completion_is_kept_for_it(self):
+-        http_client = recording_http_client()
+-        agent, _, _ = make_transcriber(http_client)
+-
+-        async def run():
+-            heard_speech_at(agent, self.at(10))
+-            Clock.current = self.at(12)
+-            await receive_final(agent, final_transcript("primeira frase", 0.0, 12.0))
+-            # The second turn starts before the first turn's callback runs.
+-            heard_speech_at(agent, self.at(12.5))
+-            Clock.current = self.at(12.6)
++            # The next speaker starts at 12.6 s; the first turn's text arrives
++            # only after decoding, at 13 s.
++            Clock.current = self.at(13)
++            await receive_final(agent, final_transcript("primeira frase", 10.0, 12.0))
+             await complete_turn(agent, "primeira frase")
+-
+-            # The model starts the second turn's words where the first ended.
+-            Clock.current = self.at(14)
+-            await receive_final(agent, final_transcript("segunda frase", 12.0, 14.0))
++            Clock.current = self.at(14.5)
++            await receive_final(agent, final_transcript("segunda frase", 12.6, 14.0))
+             await complete_turn(agent, "segunda frase")
+ 
+         asyncio.run(run())
+ 
+         first, second = posted_segments(http_client)
+-        self.assertEqual(first["startedAt"], self.at(10).isoformat())
+-        self.assertEqual(second["startedAt"], self.at(12.5).isoformat())
+-        self.assertEqual(second["endedAt"], self.at(14).isoformat())
++        for segment, length in ((first, 2.0), (second, 1.4)):
++            started = datetime.fromisoformat(segment["startedAt"])
++            ended = datetime.fromisoformat(segment["endedAt"])
++            self.assertAlmostEqual((ended - started).total_seconds(), length)
++        self.assertLess(first["endedAt"], second["startedAt"])
+ 
+ 
+ class DiarizedSpeakerTest(unittest.TestCase):
+@@ -193,5 +177,66 @@ class DiarizedSpeakerTest(unittest.TestCase):
+         self.assertEqual(posted[1]["diarizedSpeakerId"], posted[0]["diarizedSpeakerId"])
  
  
 +def _stream(sidecar, sent):
@@ -343,18 +444,20 @@ index 60a775e28..fea64bc25 100644
  if __name__ == "__main__":
      unittest.main()
 diff --git a/transcriber.py b/transcriber.py
-index 5e7a86230..c94ede95a 100644
+index 6a2ec02ad5..1dd819b2fa 100644
 --- a/transcriber.py
 +++ b/transcriber.py
-@@ -20,7 +20,6 @@ from livekit.agents import (
+@@ -19,9 +19,7 @@ from livekit.agents import (
+     JobContext,
      JobProcess,
      StopResponse,
+-    UserStateChangedEvent,
      cli,
 -    inference,
      llm,
      room_io,
      stt as stt_pkg,
-@@ -29,6 +28,8 @@ from livekit.agents import (
+@@ -30,6 +28,8 @@ from livekit.agents import (
  )
  from livekit.plugins import silero
  
@@ -363,7 +466,7 @@ index 5e7a86230..c94ede95a 100644
  # `resemblyzer` imports `webrtcvad`, which currently emits a noisy setuptools
  # `pkg_resources` deprecation warning once per worker process. It is not
  # actionable for the agent, so keep production logs focused on runtime issues.
-@@ -46,6 +47,7 @@ logger = logging.getLogger("macro-transcriber")
+@@ -47,6 +47,7 @@ logger = logging.getLogger("macro-transcriber")
  
  MACRO_API_URL = os.environ.get("MACRO_API_URL", "http://localhost:8080")
  INTERNAL_CALL_SECRET = os.environ.get("INTERNAL_CALL_SECRET", "")
@@ -371,7 +474,7 @@ index 5e7a86230..c94ede95a 100644
  
  # Cosine distance threshold for in-call Resemblyzer speaker clustering.
  # Lower = stricter / more new diarized ids; higher = looser / more reuse.
-@@ -155,27 +157,17 @@ class Transcriber(Agent):
+@@ -156,24 +157,17 @@ class Transcriber(Agent):
          participant_identity: str,
          channel_id: str,
          http_client: httpx.AsyncClient,
@@ -381,22 +484,19 @@ index 5e7a86230..c94ede95a 100644
      ):
          super().__init__(
              instructions="Transcribe user speech.",
+-            # No language: the model detects the spoken language and follows
+-            # speakers who switch languages mid-call. AssemblyAI advises
+-            # against listing languages unless they are known in advance.
+-            # The model punctuates and formats on its own.
 -            stt=inference.STT(
--                "deepgram/nova-3",
--                language="multi",
+-                "assemblyai/assemblyai-stt-3-7-realtime-agent",
 -                extra_kwargs={
--                    # ms of silence before Deepgram finalizes an utterance.
--                    # Library default is 25ms, which cuts hesitant speakers mid-thought.
--                    "endpointing": 400,
--                    "smart_format": False,
--                    "punctuate": True,
--                    "filler_words": True,
--                    "numerals": True,
--                    "interim_results": True,
--                    "no_delay": True,
--                    # Keep provider speaker labels as a fallback for very short
--                    # turns where Resemblyzer cannot produce a stable embedding.
--                    "diarize": True,
+-                    # ms of silence before the model must end a turn, even
+-                    # without terminal punctuation. Through LiveKit this
+-                    # model's default is shorter than AssemblyAI's API
+-                    # default of 1000, so short pauses end turns and split
+-                    # hesitant speakers mid-sentence.
+-                    "max_turn_silence": 1000,
 -                },
 +            stt=SpeechSidecarSTT(
 +                base_url=speech_service_url,
@@ -406,7 +506,116 @@ index 5e7a86230..c94ede95a 100644
              ),
          )
          self.participant_identity = participant_identity
-@@ -559,6 +551,8 @@ class MultiUserTranscriber:
+@@ -200,21 +194,14 @@ class Transcriber(Agent):
+         # Min/max STT-stream-relative word offsets (seconds) seen
+         # across FINALs within the current turn. Combined with
+         # `_stream_t0_wall` these give ended_at without baking in
+-        # FINAL-delivery lag. The model's word times are not alignments:
+-        # a turn's first word starts where the previous turn ended (0.0 for
+-        # the first), so the start is corrected with VAD speech onsets.
++        # FINAL-delivery lag. The on-prem STT gives each utterance one word
++        # spanning its Silero VAD bounds, so the offsets are alignments and
++        # need no speech-onset correction: with no interim transcripts, a
++        # turn's text arrives only after decoding, by when the next turn may
++        # have started, and an onset picked by arrival time would be that
++        # turn's.
+         self._pending_first_word_offset: float | None = None
+         self._pending_last_word_offset: float | None = None
+-        # Wall-clock instants Silero VAD heard this participant start
+-        # speaking, oldest first. A turn starts at the last onset before its
+-        # first transcript text arrived, so a cough or click that produced
+-        # no text never becomes a start. The onset a turn used is the lower
+-        # bound for the next, so speech that spans two turns doesn't start
+-        # both. Later onsets are kept past a turn's completion because the
+-        # next turn's onset can arrive before this turn's callback runs.
+-        self._speech_onsets: deque[datetime] = deque(maxlen=64)
+-        self._last_used_onset: datetime | None = None
+-        self._pending_first_text_at: datetime | None = None
+         # Resemblyzer turn-level clustering is the source of
+         # diarizedSpeakerId. A turn too short or noisy to embed reuses the
+         # previous turn's id: on one participant's track it is most likely
+@@ -226,38 +213,6 @@ class Transcriber(Agent):
+         )
+         self._last_diarized_speaker_id: str | None = None
+ 
+-    async def on_enter(self) -> None:
+-        self.session.on("user_state_changed", self._on_user_state_changed)
+-
+-    async def on_exit(self) -> None:
+-        self.session.off("user_state_changed", self._on_user_state_changed)
+-
+-    def _on_user_state_changed(self, ev: UserStateChangedEvent) -> None:
+-        # For "speaking", created_at is VAD's speech start, back-dated by
+-        # the speech it needed to detect it.
+-        if ev.new_state == "speaking":
+-            self._speech_onsets.append(
+-                datetime.fromtimestamp(ev.created_at, timezone.utc)
+-            )
+-
+-    def _take_speech_onset(self, first_text_at: datetime) -> datetime | None:
+-        """Return the last onset after the previous turn's and not after
+-        `first_text_at`, dropping it and every earlier onset."""
+-        lower_bound = self._last_used_onset
+-        onset = max(
+-            (
+-                o
+-                for o in self._speech_onsets
+-                if (lower_bound is None or o > lower_bound) and o <= first_text_at
+-            ),
+-            default=None,
+-        )
+-        if onset is not None:
+-            while self._speech_onsets and self._speech_onsets[0] <= onset:
+-                self._speech_onsets.popleft()
+-            self._last_used_onset = onset
+-        return onset
+-
+     def _resolve_embedding_diarized_speaker_id(
+         self, embedding: list[float] | None
+     ) -> str | None:
+@@ -365,19 +320,6 @@ class Transcriber(Agent):
+                 yield frame
+ 
+         async for event in super().stt_node(_tee(), model_settings):
+-            if (
+-                isinstance(event, stt_pkg.SpeechEvent)
+-                and event.type
+-                in (
+-                    stt_pkg.SpeechEventType.INTERIM_TRANSCRIPT,
+-                    stt_pkg.SpeechEventType.FINAL_TRANSCRIPT,
+-                )
+-                and event.alternatives
+-                and event.alternatives[0].text
+-                and self._pending_first_text_at is None
+-            ):
+-                self._pending_first_text_at = datetime.now(timezone.utc)
+-
+             if isinstance(event, stt_pkg.SpeechEvent) and (
+                 event.type == stt_pkg.SpeechEventType.FINAL_TRANSCRIPT
+             ):
+@@ -421,10 +363,8 @@ class Transcriber(Agent):
+         # offsets into the next turn's accumulators.
+         first_word_offset = self._pending_first_word_offset
+         last_word_offset = self._pending_last_word_offset
+-        first_text_at = self._pending_first_text_at
+         self._pending_first_word_offset = None
+         self._pending_last_word_offset = None
+-        self._pending_first_text_at = None
+         # Always drain the audio buffer at turn boundary even on empty
+         # content so leftover frames don't bleed into the next turn's
+         # embedding. _compute_voice_embedding returns None when there's
+@@ -446,10 +386,6 @@ class Transcriber(Agent):
+                 started_at = now
+                 ended_at = now
+ 
+-            onset = self._take_speech_onset(first_text_at or now)
+-            if onset is not None:
+-                started_at = min(max(started_at, onset), ended_at)
+-
+             extra = new_message.extra if isinstance(new_message.extra, dict) else {}
+             source_id = (
+                 extra.get("provider_message_id")
+@@ -584,6 +520,8 @@ class MultiUserTranscriber:
                  participant_identity=participant.identity,
                  channel_id=self.ctx.room.name,
                  http_client=self.http_client,
@@ -415,7 +624,7 @@ index 5e7a86230..c94ede95a 100644
                  voice_encoder=self.ctx.proc.userdata.get("voice_encoder"),
              ),
              room=self.ctx.room,
-@@ -595,6 +589,9 @@ async def entrypoint(ctx: JobContext):
+@@ -620,6 +558,9 @@ async def entrypoint(ctx: JobContext):
  
  
  def prewarm(proc: JobProcess):
