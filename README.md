@@ -40,6 +40,7 @@ All tagged with the upstream release tag (`v2026.10.26.1`, …). Pin by digest.
 | `macro-init` | one-shot setup: `migrate`, `opensearch`, `kafka-topics`, `version` (see `macro-init help`) | `sqlx-cli` 0.8.6 + upstream files at the tag + `images/init/Dockerfile` |
 | `macro-opensearch` | OpenSearch 3.5.0 with the `analysis-icu` plugin (upstream `infra/local/opensearch`) | `images/opensearch/Dockerfile` |
 | `macro-transcriber` | LiveKit agent `macro-transcriber`: per-participant call transcription, on-prem STT (patch `transcriber/0001`) | upstream `services/transcription_service/Dockerfile` with the patch applied |
+| `macro-ai-editing-worker` | AI document editing: reads and edits document markdown through the sync service (wrangler/workerd, `:8933`) | bundle of upstream `ai-editing-worker` + `images/ai-editing/Dockerfile` |
 
 `macro-init` contents: `/macro/migrations` (`crates/macro_db/macro_db_client/migrations`), `/macro/opensearch-helpers` (`infra/stacks/opensearch/helpers`), `/macro/kafka-topics.json` (`.github/kafka-cluster-topics.json`), `/macro/fusionauth/templates` (`infra/stacks/fusionauth-instance/templates`). It does not create Kafka topics, S3 buckets, SQS queues, DynamoDB tables, KMS keys or the FusionAuth kickstart: those depend on the backends a deployment chooses. Upstream's list of AWS resources: `tooling/xtask/crates/xtask_local/src/local/resources.rs` + `localstack.rs`.
 
@@ -47,7 +48,7 @@ Binaries in `macro-services`: `agent_harness_service`, `authentication_service`,
 
 ## How a build runs
 
-`.github/workflows/build.yml` — manual (`workflow_dispatch`, optional `tag`, `force`) or daily (latest upstream release). Images are built per group — `services`, `web`, `node` (the three upstream Dockerfiles), `init`, `opensearch`, `transcriber` — and a group is built only when one of its images is missing for the tag. `force` names groups to rebuild anyway (`init,web`, or `all`).
+`.github/workflows/build.yml` — manual (`workflow_dispatch`, optional `tag`, `force`) or daily (latest upstream release). Images are built per group — `services`, `web`, `node` (the three upstream Dockerfiles), `init`, `opensearch`, `transcriber`, `ai-editing` — and a group is built only when one of its images is missing for the tag. `force` names groups to rebuild anyway (`init,web`, or `all`).
 
 | Job | Token | Does |
 |---|---|---|
@@ -61,6 +62,7 @@ Binaries in `macro-services`: `agent_harness_service`, `authentication_service`,
 | `init-image` | `packages: write` | packages the artifact, runs the migrations twice against an empty Postgres, pushes |
 | `opensearch-image` | `packages: write` | builds stock OpenSearch + `analysis-icu`, checks the plugin is listed, pushes (runs no upstream Macro code) |
 | `transcriber-image` | `packages: write` | applies `patches/transcriber/`, builds the upstream Dockerfile in BuildKit, checks the agent imports and runs its unit tests, pushes |
+| `ai-editing-image` | `packages: write` | bundles the upstream worker in BuildKit, reads and edits a document against the sync and lexical images of the same tag, pushes |
 
 Jobs that run upstream code (`build.rs`, install scripts) never hold a write token. Write jobs run upstream code only inside BuildKit containers, which cannot read the runner's registry login.
 
@@ -68,7 +70,7 @@ Jobs that run upstream code (`build.rs`, install scripts) never hold a write tok
 
 | Component | Why |
 |---|---|
-| `ai-editing-worker`, `analytics-proxy` | upstream Dockerfiles are dev-only: they bind-mount the source tree at runtime. Need a self-contained Dockerfile. |
+| `analytics-proxy` | upstream Dockerfile is dev-only: it bind-mounts the source tree at runtime. Needs a self-contained Dockerfile. |
 | `convert_service` | needs LibreOffice bindings; not in upstream's local stack |
 | `document_cognition_service`, `search_upload_worker`, `scheduled_action_service`, agent trigger | not in upstream's local stack inventory; check how production runs them |
 

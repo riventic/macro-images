@@ -15,7 +15,7 @@ on:
         required: false
         default: ""
       force:
-        description: "Comma list of groups to rebuild even if they exist (services,web,node,init,opensearch,transcriber), or 'all'."
+        description: "Comma list of groups to rebuild even if they exist (services,web,node,init,opensearch,transcriber,ai-editing), or 'all'."
         required: false
         default: ""
   schedule:
@@ -40,7 +40,8 @@ jobs:
     outputs:
       tag: ${{ steps.r.outputs.tag }}
       sha: ${{ steps.r.outputs.sha }}
-      # JSON array of groups to build: services, web, node, init, opensearch, transcriber.
+      # JSON array of groups to build: services, web, node, init, opensearch, transcriber,
+      # ai-editing.
       todo: ${{ steps.r.outputs.todo }}
     steps:
       - name: Log in to GHCR (read)
@@ -76,9 +77,10 @@ jobs:
             [init]="macro-init"
             [opensearch]="macro-opensearch"
             [transcriber]="macro-transcriber"
+            [ai-editing]="macro-ai-editing-worker"
           )
           todo=()
-          for group in services web node init opensearch transcriber; do
+          for group in services web node init opensearch transcriber ai-editing; do
             if [ "$FORCE" = all ] || [[ ",$FORCE," == *",$group,"* ]]; then
               todo+=("$group"); continue
             fi
@@ -388,6 +390,83 @@ jobs:
             org.opencontainers.image.revision=${{ env.SHA }}
             org.opencontainers.image.licenses=AGPL-3.0-only
 
+  # -------------------------------------------------------------- ai-editing
+  # Upstream's Dockerfile for this worker is a dev image (repository mounted at
+  # /app), so images/ai-editing bundles it. Upstream code runs only inside
+  # BuildKit. The smoke test needs the sync and lexical images of the same tag.
+  ai-editing-image:
+    needs: [resolve, node-images]
+    if: >-
+      !cancelled() && needs.resolve.result == 'success'
+      && contains(fromJSON(needs.resolve.outputs.todo), 'ai-editing')
+      && contains(fromJSON('["success", "skipped"]'), needs.node-images.result)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    env:
+      TAG: ${{ needs.resolve.outputs.tag }}
+      SHA: ${{ needs.resolve.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: self
+          persist-credentials: false
+      - name: Check out upstream
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: macro-inc/macro
+          ref: ${{ needs.resolve.outputs.sha }}
+          path: upstream
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build (load for smoke test)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: upstream
+          file: self/images/ai-editing/Dockerfile
+          build-contexts: self=self/images/ai-editing
+          load: true
+          tags: macro-ai-editing-worker:test
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Smoke test — read and write a document through the sync service
+        run: |
+          set -euo pipefail
+          docker network create ai-editing-test
+          docker run -d --name sync --network ai-editing-test --network-alias sync-service -p 8787:8787 \
+            -e INTERNAL_API_SECRET_KEY=smoke -e DOCUMENT_PERMISSIONS_SECRET=smoke -e DSS_INTERNAL_AUTH_KEY=smoke \
+            "$REGISTRY/macro-sync-service:$TAG"
+          docker run -d --name lexical --network ai-editing-test --network-alias lexical-service -p 8096:8096 \
+            -e PORT=8096 -e INTERNAL_AUTH_KEY=smoke -e SYNC_SERVICE_AUTH_KEY=smoke \
+            -e SYNC_SERVICE_URL=http://sync-service:8787 "$REGISTRY/macro-lexical-service:$TAG"
+          docker run -d --name worker --network ai-editing-test -p 8933:8933 macro-ai-editing-worker:test
+          WORKER=http://127.0.0.1:8933 SYNC=http://127.0.0.1:8787 LEXICAL=http://127.0.0.1:8096 SECRET=smoke \
+            node self/images/ai-editing/smoke.mjs \
+            || { for c in worker sync lexical; do echo "== $c"; docker logs --tail 60 "$c"; done; exit 1; }
+      - name: Push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: upstream
+          file: self/images/ai-editing/Dockerfile
+          build-contexts: self=self/images/ai-editing
+          push: true
+          provenance: mode=max
+          sbom: true
+          tags: ${{ env.REGISTRY }}/macro-ai-editing-worker:${{ env.TAG }}
+          labels: |
+            org.opencontainers.image.title=macro-ai-editing-worker (unofficial)
+            org.opencontainers.image.source=https://github.com/riventic/macro-images
+            org.opencontainers.image.url=https://github.com/macro-inc/macro/tree/${{ env.TAG }}
+            org.opencontainers.image.version=${{ env.TAG }}
+            org.opencontainers.image.revision=${{ env.SHA }}
+            org.opencontainers.image.licenses=AGPL-3.0-only
+            ai.riventic.macro-images.revision=${{ github.sha }}
+
   # ------------------------------------------------------------- transcriber
   # Upstream's LiveKit call-transcription agent with patches/transcriber/ on top
   # (on-prem STT). `git apply` runs no upstream code; pip runs inside BuildKit.
@@ -531,14 +610,14 @@ jobs:
       - name: Build bundle
         working-directory: upstream/apps/web
         # Same env as upstream's static build (xtask_local frontend::build_static).
-        # No VITE_AI_EDITING_WORKER_URL: upstream sets it only with the AI
-        # editing worker, which this deploy does not run.
         env:
           MODE: development
           NODE_ENV: production
           VITE_LOCAL_SERVERS: ALL
           VITE_LOCAL_BACKEND_ORIGIN: same-origin
           VITE_LOCAL_ONLY: "true"
+          # Unset, the app sends AI edits to Macro's cloud worker.
+          VITE_AI_EDITING_WORKER_URL: /ai-editing
         run: |
           bun run --bun build
           test -f dist/index.html
