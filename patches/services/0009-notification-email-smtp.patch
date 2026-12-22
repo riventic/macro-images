@@ -1,0 +1,138 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 1e31fb23b..79f482714 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -19840,6 +19840,7 @@ dependencies = [
+  "rootcause",
+  "serde",
+  "serde_json",
++ "ses_client",
+  "sha2 0.10.9",
+  "sqlx",
+  "strum 0.27.2",
+diff --git a/crates/aws/ses_client/src/send_email_smtp.rs b/crates/aws/ses_client/src/send_email_smtp.rs
+index 58ecbb79e..ecfeee8de 100644
+--- a/crates/aws/ses_client/src/send_email_smtp.rs
++++ b/crates/aws/ses_client/src/send_email_smtp.rs
+@@ -4,7 +4,7 @@
+ use anyhow::{Context, Result};
+ use lettre::message::Mailbox;
+ use lettre::message::header::ContentType;
+-use lettre::{Address, AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
++use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
+ 
+ /// Send an HTML email over plaintext SMTP (no TLS/auth — Mailpit accepts any).
+ pub async fn send_email_smtp(
+@@ -35,9 +35,24 @@ pub async fn send_email_smtp(
+     Ok(())
+ }
+ 
++/// Parse `address` or `"Name" <address>`.
+ fn mailbox(email: &str) -> Result<Mailbox> {
+-    let address: Address = email
++    email
+         .parse()
+-        .with_context(|| format!("invalid email '{email}'"))?;
+-    Ok(Mailbox::new(None, address))
++        .with_context(|| format!("invalid email '{email}'"))
++}
++
++#[cfg(test)]
++mod test {
++    use super::mailbox;
++
++    #[test]
++    fn mailbox_accepts_a_bare_and_a_named_address() {
++        let bare = mailbox("no-reply@example.com").unwrap();
++        assert_eq!((bare.name, bare.email.to_string()), (None, "no-reply@example.com".into()));
++
++        let named = mailbox("\"Ada (via Macro)\" <no-reply@example.com>").unwrap();
++        assert_eq!(named.name.as_deref(), Some("Ada (via Macro)"));
++        assert_eq!(named.email.to_string(), "no-reply@example.com");
++    }
+ }
+diff --git a/crates/notifications/notification/outbound/Cargo.toml b/crates/notifications/notification/outbound/Cargo.toml
+index 983b09ea7..a7c308fca 100644
+--- a/crates/notifications/notification/outbound/Cargo.toml
++++ b/crates/notifications/notification/outbound/Cargo.toml
+@@ -34,6 +34,7 @@ connection_gateway_client = { workspace = true }
+ rootcause = { workspace = true }
+ serde = { workspace = true }
+ serde_json = { workspace = true }
++ses_client = { workspace = true }
+ sha2 = { workspace = true }
+ sqlx = { workspace = true }
+ strum = { workspace = true }
+diff --git a/crates/notifications/notification/outbound/src/email.rs b/crates/notifications/notification/outbound/src/email.rs
+index bd2663804..6d0fdb64f 100644
+--- a/crates/notifications/notification/outbound/src/email.rs
++++ b/crates/notifications/notification/outbound/src/email.rs
+@@ -143,6 +143,39 @@ impl EmailServiceOps for aws_sdk_sesv2::Client {
+     }
+ }
+ 
++/// How notification email leaves the service: SMTP when `SMTP_HOST` is set, otherwise SES.
++pub enum EmailTransport {
++    /// Amazon SES.
++    Ses(aws_sdk_sesv2::Client),
++    /// The shared SMTP client. It sends the HTML body only: no reply-to address, no
++    /// plain-text alternative, no delivery tracking.
++    Smtp(ses_client::SesClient),
++}
++
++impl EmailTransport {
++    /// Pick the transport from the environment, by the same variable as `ses_client`.
++    pub fn from_env(client: aws_sdk_sesv2::Client, environment: &str) -> Self {
++        match std::env::var("SMTP_HOST") {
++            Ok(host) if !host.is_empty() => {
++                Self::Smtp(ses_client::SesClient::from_env(client, environment))
++            }
++            _ => Self::Ses(client),
++        }
++    }
++}
++
++impl EmailServiceOps for EmailTransport {
++    async fn send_email(&self, email: &OutgoingEmail<'_>) -> Result<(), Report> {
++        match self {
++            Self::Ses(client) => EmailServiceOps::send_email(client, email).await,
++            Self::Smtp(client) => client
++                .send_email(&email.from, email.to, email.subject, email.html_body)
++                .await
++                .map_err(|error| rootcause::report!("SMTP send failed: {error:#}")),
++        }
++    }
++}
++
+ /// Puts an untrusted sender name on one line without the characters a quoted display name
+ /// cannot carry, and caps it. Returns `None` when nothing printable is left.
+ fn sanitize_from_name(raw: &str) -> Option<String> {
+diff --git a/services/notification_service/src/main.rs b/services/notification_service/src/main.rs
+index e3b2635b3..2997e7baa 100644
+--- a/services/notification_service/src/main.rs
++++ b/services/notification_service/src/main.rs
+@@ -5,7 +5,7 @@ use ::notification_core::models::email_notification_digest::ports::DigestBatch;
+ use ::notification_core::service::NotificationEgressService;
+ use ::notification_inbound::notification_events_listener::NotificationEventsListener;
+ use ::notification_inbound::worker::NotificationWorker;
+-use ::notification_outbound::email::{EmailAdapter, SignedUnsubscribeLinks};
++use ::notification_outbound::email::{EmailAdapter, EmailTransport, SignedUnsubscribeLinks};
+ use ::notification_outbound::fanout_notification_realtime::FanoutNotificationRealtimePublisher;
+ use ::notification_outbound::fanout_realtime::FanoutRealtimeSender;
+ use ::notification_outbound::kafka_notification_realtime::KafkaNotificationRealtimePublisher;
+@@ -235,10 +235,13 @@ pub async fn main() -> anyhow::Result<()> {
+         voip_bundle_id: None,
+     };
+ 
+-    let ses_client = aws_sdk_sesv2::Client::new(&aws_config);
++    let email_transport = EmailTransport::from_env(
++        aws_sdk_sesv2::Client::new(&aws_config),
++        &config.environment.to_string(),
++    );
+     let email_adapter = SignedUnsubscribeLinks::new(
+         EmailAdapter::new(
+-            ses_client,
++            email_transport,
+             crate::env::SENDER_ADDRESS.clone(),
+             config.ses_configuration_set.value().map(str::to_owned),
+         ),
