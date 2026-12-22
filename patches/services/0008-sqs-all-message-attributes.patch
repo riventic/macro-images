@@ -1,0 +1,15 @@
+diff --git a/crates/aws/sqs_worker/src/receive_messages.rs b/crates/aws/sqs_worker/src/receive_messages.rs
+index 698ab40c4..f02b2a9ea 100644
+--- a/crates/aws/sqs_worker/src/receive_messages.rs
++++ b/crates/aws/sqs_worker/src/receive_messages.rs
+@@ -18,8 +18,8 @@ pub async fn receive_messages(
+         .queue_url(queue_url)
+         .wait_time_seconds(wait_time_seconds)
+         .max_number_of_messages(max_messages)
+-        .set_message_attribute_names(Some(vec!["*".to_string()])) // Needed to get all the message
+-        // attributes
++        // Every message attribute. SQS documents `All` and `.*`; ElasticMQ returns none for `*`.
++        .set_message_attribute_names(Some(vec!["All".to_string()]))
+         .message_system_attribute_names(MessageSystemAttributeName::ApproximateReceiveCount)
+         .message_system_attribute_names(MessageSystemAttributeName::SentTimestamp)
+         .send()

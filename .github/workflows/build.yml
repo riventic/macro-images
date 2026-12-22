@@ -229,6 +229,11 @@ jobs:
           out="$RUNNER_TEMP/code-mode-assets"
           bun packages/code-mode-sdk/scripts/generate.ts "$out"
           echo "CODE_MODE_ASSETS_DIR=$out" >> "$GITHUB_ENV"
+      - name: Test the patched mail client
+        # Patch 0009. In one matrix job: the test needs only this small crate.
+        if: matrix.bin == 'notification_service'
+        working-directory: upstream
+        run: cargo test --locked -p ses_client --lib
       - name: Build the service binary
         working-directory: upstream
         env:
