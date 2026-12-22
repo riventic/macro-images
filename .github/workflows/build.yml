@@ -449,10 +449,12 @@ jobs:
           docker run -d --name lexical --network ai-editing-test --network-alias lexical-service -p 8096:8096 \
             -e PORT=8096 -e INTERNAL_AUTH_KEY=smoke -e SYNC_SERVICE_AUTH_KEY=smoke \
             -e SYNC_SERVICE_URL=http://sync-service:8787 "$REGISTRY/macro-lexical-service:$TAG"
-          docker run -d --name worker --network ai-editing-test -p 8933:8933 macro-ai-editing-worker:test
+          docker run -d --name worker --network ai-editing-test -p 8933:8933 \
+            --cap-drop ALL --security-opt no-new-privileges:true macro-ai-editing-worker:test
           WORKER=http://127.0.0.1:8933 SYNC=http://127.0.0.1:8787 LEXICAL=http://127.0.0.1:8096 SECRET=smoke \
             node self/images/ai-editing/smoke.mjs \
             || { for c in worker sync lexical; do echo "== $c"; docker logs --tail 60 "$c"; done; exit 1; }
+          docker stats --no-stream --format '{{.Name}} {{.MemUsage}}'
       - name: Push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
