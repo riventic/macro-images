@@ -16,8 +16,7 @@ RUN bun install --frozen-lockfile --filter ai-editing-worker
 WORKDIR /app/services/ai_editing_service
 RUN bun run prebuild \
     && node /app/node_modules/wrangler/bin/wrangler.js deploy --env local --dry-run --outdir /out/dist \
-    && test -f /out/dist/index.js \
-    && cp -r migrations /out/migrations
+    && test -f /out/dist/index.js
 
 FROM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e
 # workerd reads the system CA store for its calls to the model providers.

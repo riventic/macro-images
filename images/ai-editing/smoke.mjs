@@ -40,7 +40,8 @@ async function expectStatus(name, response, status) {
 const markdown = (request) =>
   fetch(`${WORKER}/markdown`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    // A browser sends the origin of the web app through the proxy.
+    headers: { 'Content-Type': 'application/json', Origin: 'https://macro.example.com' },
     body: JSON.stringify({ documentId: id, documentToken: token, request }),
   });
 
