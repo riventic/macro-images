@@ -1,0 +1,535 @@
+diff --git a/crates/comms/channels/core/src/events.rs b/crates/comms/channels/core/src/events.rs
+index 34a6a6128..11a0355ab 100644
+--- a/crates/comms/channels/core/src/events.rs
++++ b/crates/comms/channels/core/src/events.rs
+@@ -283,8 +283,8 @@ impl EventAccess for MentionTopicEvent {
+                 });
+             }
+         };
+-        // The API only records mentions from documents, but the source kind
+-        // travels as a string; any kind that is not an entity type is a
++        // The API records mentions from documents and CRM records, but the
++        // source kind travels as a string; any kind that is not an entity type is a
+         // contract violation.
+         let source_type = EntityType::from_str(&metadata.source.kind).map_err(|_| {
+             AccessError::InvalidEntityId {
+diff --git a/crates/comms/channels/core/src/service.rs b/crates/comms/channels/core/src/service.rs
+index 418813c57..bbd6b93ed 100644
+--- a/crates/comms/channels/core/src/service.rs
++++ b/crates/comms/channels/core/src/service.rs
+@@ -156,6 +156,25 @@ impl<R, E, P, F> ChannelServiceImpl<R, E, P, F> {
+     }
+ }
+ 
++/// The record whose view access decides whether a reference is listed: a
++/// comment's parent, or the CRM record a mention comes from.
++fn gating_record(reference: &AttachmentEntityReference) -> Option<(&str, &str)> {
++    match reference {
++        AttachmentEntityReference::Comment(comment) => {
++            Some((&comment.parent_entity_type, &comment.parent_entity_id))
++        }
++        AttachmentEntityReference::Generic(generic)
++            if matches!(
++                generic.source_entity_type.as_str(),
++                "crm_company" | "crm_contact"
++            ) =>
++        {
++            Some((&generic.source_entity_type, &generic.source_entity_id))
++        }
++        _ => None,
++    }
++}
++
+ fn require_user_actor(actor: &Sender) -> Result<MacroUserIdStr<'static>, ChannelMutationErr> {
+     actor
+         .as_user()
+@@ -1243,16 +1262,12 @@ where
+             .map_err(ChannelMessagesErr::Repo)?;
+ 
+         // Channel rows are scoped to the viewer's channels in the repo; comment
+-        // rows come back for every parent and are authorized here.
++        // rows and CRM-sourced mentions come back for every record and are
++        // authorized here.
+         let parents: HashSet<(String, String)> = references
+             .iter()
+-            .filter_map(|reference| match reference {
+-                AttachmentEntityReference::Comment(comment) => Some((
+-                    comment.parent_entity_type.clone(),
+-                    comment.parent_entity_id.clone(),
+-                )),
+-                _ => None,
+-            })
++            .filter_map(gating_record)
++            .map(|(kind, id)| (kind.to_owned(), id.to_owned()))
+             .collect();
+         let span = tracing::Span::current();
+         span.record("comment_parents", parents.len());
+@@ -1269,12 +1284,10 @@ where
+                 }
+             }
+         }
+-        references.retain(|reference| match reference {
+-            AttachmentEntityReference::Comment(comment) => viewable_parents.contains(&(
+-                comment.parent_entity_type.clone(),
+-                comment.parent_entity_id.clone(),
+-            )),
+-            _ => true,
++        references.retain(|reference| {
++            gating_record(reference).is_none_or(|(kind, id)| {
++                viewable_parents.contains(&(kind.to_owned(), id.to_owned()))
++            })
+         });
+         span.record("references", references.len());
+ 
+diff --git a/crates/comms/channels/core/src/service/test.rs b/crates/comms/channels/core/src/service/test.rs
+index 13ab165b8..9609d09ef 100644
+--- a/crates/comms/channels/core/src/service/test.rs
++++ b/crates/comms/channels/core/src/service/test.rs
+@@ -757,6 +757,51 @@ async fn attachment_references_withhold_comments_without_parent_access() {
+     );
+ }
+ 
++#[tokio::test]
++async fn attachment_references_keep_crm_sources_only_when_viewable() {
++    let mut repo = empty_repo();
++    repo.expect_get_attachment_references()
++        .returning(|_, _, _| {
++            Box::pin(async {
++                Ok([
++                    ("crm_company", "company-visible"),
++                    ("crm_company", "company-hidden"),
++                    ("crm_contact", "contact-hidden"),
++                ]
++                .into_iter()
++                .map(|(kind, id)| {
++                    AttachmentEntityReference::Generic(crate::models::AttachmentGenericReference {
++                        source_entity_type: kind.to_string(),
++                        source_entity_id: id.to_string(),
++                        entity_type: "document".to_string(),
++                        entity_id: "target".to_string(),
++                        user_id: None,
++                        created_at: Utc::now(),
++                    })
++                })
++                .collect())
++            })
++        });
++    let svc = ChannelServiceImpl::new(repo).with_comment_parent_access(Arc::new(
++        FakeCommentParentAccess(vec![("crm_company", "company-visible")]),
++    ));
++    let refs = svc
++        .get_attachment_references(
++            "document".to_string(),
++            "target".to_string(),
++            "macro|placeholder-sender@example.com".to_string(),
++        )
++        .await
++        .unwrap();
++
++    assert_eq!(refs.len(), 1);
++    assert!(matches!(
++        &refs[0],
++        AttachmentEntityReference::Generic(generic)
++            if generic.source_entity_id == "company-visible"
++    ));
++}
++
+ // --- center_window tests ---
+ 
+ // --- get_channel_messages_around tests ---
+diff --git a/crates/comms/channels/inbound/src/axum_router.rs b/crates/comms/channels/inbound/src/axum_router.rs
+index bea06f691..7c3e5a4ce 100644
+--- a/crates/comms/channels/inbound/src/axum_router.rs
++++ b/crates/comms/channels/inbound/src/axum_router.rs
+@@ -693,25 +693,29 @@ pub async fn leave_channel_handler<
+     Ok(StatusCode::OK)
+ }
+ 
+-async fn require_document_edit_access<Svc: EntityAccessService>(
++/// Requires edit access to a mention's source and returns the id the source
++/// has now: a merged CRM record's old id names the record it was merged into.
++async fn require_source_edit_access<Svc: EntityAccessService>(
+     access_service: &Svc,
+     actor: &MacroUserIdStr<'static>,
+     source_entity_type: &str,
+     source_entity_id: &str,
+-) -> Result<(), ChannelsHandlerErr> {
+-    if source_entity_type != "document" {
+-        return Err(ChannelsHandlerErr::BadRequest("invalid source entity type"));
+-    }
++) -> Result<String, ChannelsHandlerErr> {
++    let entity_type = match source_entity_type {
++        "document" => EntityType::Document,
++        "crm_company" => EntityType::CrmCompany,
++        "crm_contact" => EntityType::CrmContact,
++        _ => return Err(ChannelsHandlerErr::BadRequest("invalid source entity type")),
++    };
++    let entity_id = access_service
++        .current_entity_id(source_entity_id, entity_type)
++        .await
++        .map_err(map_access_error)?;
+     access_service
+-        .check_access(
+-            Some(actor),
+-            source_entity_id,
+-            EntityType::Document,
+-            AccessLevel::Edit,
+-        )
++        .check_access(Some(actor), &entity_id, entity_type, AccessLevel::Edit)
+         .await
+-        .map(|_| ())
+-        .map_err(map_access_error)
++        .map_err(map_access_error)?;
++    Ok(entity_id)
+ }
+ 
+ fn map_access_error(err: AccessError) -> ChannelsHandlerErr {
+@@ -753,7 +757,7 @@ pub async fn create_mention_handler<
+     Json(req): Json<CreateEntityMentionRequest>,
+ ) -> Result<(StatusCode, Json<CreateEntityMentionResponse>), ChannelsHandlerErr> {
+     let macro_user = &macro_user.authorization.user;
+-    require_document_edit_access(
++    let source_entity_id = require_source_edit_access(
+         state.access_service.as_ref(),
+         &macro_user.macro_user_id,
+         &req.source_entity_type,
+@@ -765,7 +769,7 @@ pub async fn create_mention_handler<
+         .service
+         .create_entity_mention(CreateEntityMentionOptions {
+             source_entity_type: req.source_entity_type,
+-            source_entity_id: req.source_entity_id,
++            source_entity_id,
+             entity_type: req.entity_type,
+             entity_id: req.entity_id,
+             user_id: Some(macro_user.user_context.user_id.clone()),
+@@ -820,7 +824,7 @@ pub async fn delete_mention_handler<
+         .await?
+         .ok_or(ChannelsHandlerErr::NotFound("entity mention not found"))?;
+ 
+-    require_document_edit_access(
++    require_source_edit_access(
+         state.access_service.as_ref(),
+         &macro_user.macro_user_id,
+         &mention.source_entity_type,
+diff --git a/crates/comms/channels/inbound/src/axum_router/test.rs b/crates/comms/channels/inbound/src/axum_router/test.rs
+index 68a248fbb..7e7aeb357 100644
+--- a/crates/comms/channels/inbound/src/axum_router/test.rs
++++ b/crates/comms/channels/inbound/src/axum_router/test.rs
+@@ -80,6 +80,8 @@ struct TestAccessService {
+     channel_view_only: bool,
+     channel_role: EntityParticipantRole,
+     permission_calls: Arc<Mutex<Vec<PermissionCall>>>,
++    access_checks: Arc<Mutex<Vec<(String, EntityType, AccessLevel)>>>,
++    merged_companies: std::collections::HashMap<Uuid, Uuid>,
+ }
+ 
+ impl TestAccessService {
+@@ -108,6 +110,8 @@ impl TestAccessService {
+             channel_view_only: false,
+             channel_role: EntityParticipantRole::Member,
+             permission_calls: Arc::default(),
++            access_checks: Arc::default(),
++            merged_companies: Default::default(),
+         }
+     }
+ 
+@@ -125,6 +129,13 @@ impl TestAccessService {
+ }
+ 
+ impl EntityAccessService for TestAccessService {
++    async fn merged_crm_company_ids(
++        &self,
++        _company_ids: &[Uuid],
++    ) -> Result<std::collections::HashMap<Uuid, Uuid>, AccessError> {
++        Ok(self.merged_companies.clone())
++    }
++
+     async fn get_users_by_entity(
+         &self,
+         _entity_id: &str,
+@@ -182,10 +193,15 @@ impl EntityAccessService for TestAccessService {
+     async fn check_access(
+         &self,
+         _user_id: Option<&MacroUserId<Lowercase<'_>>>,
+-        _entity_id: &str,
+-        _entity_type: EntityType,
+-        _required_level: AccessLevel,
++        entity_id: &str,
++        entity_type: EntityType,
++        required_level: AccessLevel,
+     ) -> Result<AccessLevel, AccessError> {
++        self.access_checks.lock().unwrap().push((
++            entity_id.to_string(),
++            entity_type,
++            required_level,
++        ));
+         match self.mode {
+             AccessMode::Allow => Ok(AccessLevel::View),
+             AccessMode::Deny => Err(AccessError::Unauthorized),
+@@ -1872,3 +1888,233 @@ async fn create_channel_accepts_private_channels() {
+     assert_eq!(creates.len(), 1);
+     assert_eq!(creates[0].channel_type, CreateChannelType::Private);
+ }
++
++/// Records the source of each mention the handler stores, and holds one stored
++/// mention for the delete route.
++#[derive(Clone, Default)]
++struct MentionService {
++    stored_source_type: &'static str,
++    created: Arc<Mutex<Vec<(String, String)>>>,
++    deleted: Arc<Mutex<Vec<Uuid>>>,
++}
++
++fn entity_mention(source_type: &str, source_id: &str) -> channels_core::models::EntityMention {
++    channels_core::models::EntityMention {
++        id: Uuid::nil(),
++        source_entity_type: source_type.to_string(),
++        source_entity_id: source_id.to_string(),
++        entity_type: "crm_company".to_string(),
++        entity_id: "target".to_string(),
++        user_id: None,
++        created_at: Default::default(),
++    }
++}
++
++impl ChannelService for MentionService {
++    async fn set_channel_picture(
++        &self,
++        _access: channels_core::ports::ChannelPictureAccess,
++        _picture_id: Option<uuid::Uuid>,
++    ) -> Result<(), channels_core::ports::ChannelMutationErr> {
++        unimplemented!("picture mutation is not used by this fixture")
++    }
++
++    async fn get_channel_attachments(
++        &self,
++        _channel_id: ChannelId,
++        _query: Query<Uuid, CreatedAt, ()>,
++        _limit: u16,
++        _attachment_type: Option<channels_core::models::ChannelAttachmentType>,
++    ) -> Result<ChannelAttachmentsPage, ChannelMessagesErr> {
++        unimplemented!()
++    }
++
++    async fn get_channel_participants(
++        &self,
++        _channel_id: ChannelId,
++    ) -> Result<Vec<ChannelParticipant>, ChannelMessagesErr> {
++        unimplemented!()
++    }
++
++    async fn get_user_display_names(
++        &self,
++        _user_ids: Vec<MacroUserIdStr<'static>>,
++    ) -> Result<std::collections::HashMap<MacroUserIdStr<'static>, String>, ChannelMessagesErr>
++    {
++        unimplemented!()
++    }
++
++    async fn get_attachment_references(
++        &self,
++        _entity_type: String,
++        _entity_id: String,
++        _user_id: String,
++    ) -> Result<Vec<channels_core::models::AttachmentEntityReference>, ChannelMessagesErr> {
++        unimplemented!()
++    }
++
++    async fn create_entity_mention(
++        &self,
++        options: CreateEntityMentionOptions,
++    ) -> Result<channels_core::models::EntityMention, ChannelMutationErr> {
++        self.created.lock().unwrap().push((
++            options.source_entity_type.clone(),
++            options.source_entity_id.clone(),
++        ));
++        Ok(entity_mention(
++            &options.source_entity_type,
++            &options.source_entity_id,
++        ))
++    }
++
++    async fn get_entity_mention(
++        &self,
++        _id: Uuid,
++    ) -> Result<Option<channels_core::models::EntityMention>, ChannelMutationErr> {
++        Ok(Some(entity_mention(self.stored_source_type, "source-1")))
++    }
++
++    async fn delete_entity_mention(&self, id: Uuid) -> Result<bool, ChannelMutationErr> {
++        self.deleted.lock().unwrap().push(id);
++        Ok(true)
++    }
++}
++
++async fn create_mention(
++    access: TestAccessService,
++    source_type: &str,
++    source_id: &str,
++) -> (StatusCode, Vec<(String, String)>) {
++    let service = MentionService::default();
++    let created = service.created.clone();
++    let request = Request::post("/mentions")
++        .header(header::CONTENT_TYPE, "application/json")
++        .body(Body::from(
++            serde_json::json!({
++                "source_entity_type": source_type,
++                "source_entity_id": source_id,
++                "entity_type": "crm_company",
++                "entity_id": "target",
++            })
++            .to_string(),
++        ))
++        .unwrap();
++    let response = channels_router(ChannelsRouterState::new(
++        service,
++        access,
++        authorization_state(),
++    ))
++    .layer(axum::middleware::map_request(attach_bearer))
++    .oneshot(request)
++    .await
++    .unwrap();
++    let created = created.lock().unwrap().clone();
++    (response.status(), created)
++}
++
++async fn delete_mention(
++    access: TestAccessService,
++    stored_source_type: &'static str,
++) -> (StatusCode, usize) {
++    let service = MentionService {
++        stored_source_type,
++        ..Default::default()
++    };
++    let deleted = service.deleted.clone();
++    let request = Request::delete(format!("/mentions/{}", Uuid::nil()))
++        .body(Body::empty())
++        .unwrap();
++    let response = channels_router(ChannelsRouterState::new(
++        service,
++        access,
++        authorization_state(),
++    ))
++    .layer(axum::middleware::map_request(attach_bearer))
++    .oneshot(request)
++    .await
++    .unwrap();
++    let deleted = deleted.lock().unwrap().len();
++    (response.status(), deleted)
++}
++
++const MENTION_SOURCES: [(&str, EntityType); 3] = [
++    ("document", EntityType::Document),
++    ("crm_company", EntityType::CrmCompany),
++    ("crm_contact", EntityType::CrmContact),
++];
++
++#[tokio::test]
++async fn mention_sources_require_edit_access_to_the_source() {
++    for (source_type, entity_type) in MENTION_SOURCES {
++        let access = TestAccessService::allow();
++        let checks = access.access_checks.clone();
++
++        let (status, created) = create_mention(access.clone(), source_type, "source-1").await;
++        assert_eq!(status, StatusCode::CREATED, "{source_type}");
++        assert_eq!(
++            created,
++            vec![(source_type.to_string(), "source-1".to_string())]
++        );
++        assert_eq!(
++            delete_mention(access, source_type).await,
++            (StatusCode::OK, 1),
++            "{source_type}"
++        );
++
++        let check = ("source-1".to_string(), entity_type, AccessLevel::Edit);
++        assert_eq!(*checks.lock().unwrap(), vec![check.clone(), check]);
++    }
++}
++
++#[tokio::test]
++async fn mention_sources_without_access_are_refused() {
++    for (source_type, _) in MENTION_SOURCES {
++        let (status, created) =
++            create_mention(TestAccessService::deny(), source_type, "source-1").await;
++        assert_eq!(status, StatusCode::UNAUTHORIZED, "{source_type}");
++        assert!(created.is_empty());
++        assert_eq!(
++            delete_mention(TestAccessService::deny(), source_type).await,
++            (StatusCode::UNAUTHORIZED, 0),
++            "{source_type}"
++        );
++    }
++}
++
++#[tokio::test]
++async fn unknown_mention_source_type_is_refused() {
++    let access = TestAccessService::allow();
++    let checks = access.access_checks.clone();
++
++    let (status, created) = create_mention(access, "crm_pipeline", "source-1").await;
++
++    assert_eq!(status, StatusCode::BAD_REQUEST);
++    assert!(created.is_empty());
++    assert!(checks.lock().unwrap().is_empty());
++}
++
++#[tokio::test]
++async fn a_merged_company_source_is_stored_under_the_company_it_was_merged_into() {
++    let (old, current) = (Uuid::from_u128(1), Uuid::from_u128(2));
++    let access = TestAccessService {
++        merged_companies: [(old, current)].into(),
++        ..TestAccessService::allow()
++    };
++    let checks = access.access_checks.clone();
++
++    let (status, created) = create_mention(access, "crm_company", &old.to_string()).await;
++
++    assert_eq!(status, StatusCode::CREATED);
++    assert_eq!(
++        created,
++        vec![("crm_company".to_string(), current.to_string())]
++    );
++    assert_eq!(
++        *checks.lock().unwrap(),
++        vec![(
++            current.to_string(),
++            EntityType::CrmCompany,
++            AccessLevel::Edit
++        )]
++    );
++}
+diff --git a/crates/comms/channels/outbound/src/entity_access_comment_parents.rs b/crates/comms/channels/outbound/src/entity_access_comment_parents.rs
+index 23a273ebf..ad4231cda 100644
+--- a/crates/comms/channels/outbound/src/entity_access_comment_parents.rs
++++ b/crates/comms/channels/outbound/src/entity_access_comment_parents.rs
+@@ -54,16 +54,18 @@ impl<E: EntityAccessService> CommentParentAccess for EntityAccessCommentParents<
+         let Ok(viewer) = MacroUserIdStr::try_from(viewer.to_string()) else {
+             return Ok(false);
+         };
+-        match self
+-            .entity_access_service
+-            .check_access(
+-                Some(&viewer.0),
+-                parent_entity_id,
+-                entity_type,
+-                AccessLevel::View,
+-            )
+-            .await
+-        {
++        // A mention keeps the id its source had when it was recorded, so a
++        // merged CRM record is checked under the record it was merged into.
++        let access = async {
++            let entity_id = self
++                .entity_access_service
++                .current_entity_id(parent_entity_id, entity_type)
++                .await?;
++            self.entity_access_service
++                .check_access(Some(&viewer.0), &entity_id, entity_type, AccessLevel::View)
++                .await
++        };
++        match access.await {
+             Ok(_) => Ok(true),
+             Err(
+                 AccessError::Unauthorized
