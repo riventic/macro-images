@@ -212,26 +212,42 @@ index bea06f691..7c3e5a4ce 100644
          &macro_user.macro_user_id,
          &mention.source_entity_type,
 diff --git a/crates/comms/channels/inbound/src/axum_router/test.rs b/crates/comms/channels/inbound/src/axum_router/test.rs
-index 68a248fbb..41a3feb30 100644
+index 68a248fbb..7e7aeb357 100644
 --- a/crates/comms/channels/inbound/src/axum_router/test.rs
 +++ b/crates/comms/channels/inbound/src/axum_router/test.rs
-@@ -80,6 +80,7 @@ struct TestAccessService {
+@@ -80,6 +80,8 @@ struct TestAccessService {
      channel_view_only: bool,
      channel_role: EntityParticipantRole,
      permission_calls: Arc<Mutex<Vec<PermissionCall>>>,
 +    access_checks: Arc<Mutex<Vec<(String, EntityType, AccessLevel)>>>,
++    merged_companies: std::collections::HashMap<Uuid, Uuid>,
  }
  
  impl TestAccessService {
-@@ -108,6 +109,7 @@ impl TestAccessService {
+@@ -108,6 +110,8 @@ impl TestAccessService {
              channel_view_only: false,
              channel_role: EntityParticipantRole::Member,
              permission_calls: Arc::default(),
 +            access_checks: Arc::default(),
++            merged_companies: Default::default(),
          }
      }
  
-@@ -182,10 +184,15 @@ impl EntityAccessService for TestAccessService {
+@@ -125,6 +129,13 @@ impl TestAccessService {
+ }
+ 
+ impl EntityAccessService for TestAccessService {
++    async fn merged_crm_company_ids(
++        &self,
++        _company_ids: &[Uuid],
++    ) -> Result<std::collections::HashMap<Uuid, Uuid>, AccessError> {
++        Ok(self.merged_companies.clone())
++    }
++
+     async fn get_users_by_entity(
+         &self,
+         _entity_id: &str,
+@@ -182,10 +193,15 @@ impl EntityAccessService for TestAccessService {
      async fn check_access(
          &self,
          _user_id: Option<&MacroUserId<Lowercase<'_>>>,
@@ -250,7 +266,7 @@ index 68a248fbb..41a3feb30 100644
          match self.mode {
              AccessMode::Allow => Ok(AccessLevel::View),
              AccessMode::Deny => Err(AccessError::Unauthorized),
-@@ -1872,3 +1879,205 @@ async fn create_channel_accepts_private_channels() {
+@@ -1872,3 +1888,233 @@ async fn create_channel_accepts_private_channels() {
      assert_eq!(creates.len(), 1);
      assert_eq!(creates[0].channel_type, CreateChannelType::Private);
  }
@@ -349,6 +365,7 @@ index 68a248fbb..41a3feb30 100644
 +async fn create_mention(
 +    access: TestAccessService,
 +    source_type: &str,
++    source_id: &str,
 +) -> (StatusCode, Vec<(String, String)>) {
 +    let service = MentionService::default();
 +    let created = service.created.clone();
@@ -357,7 +374,7 @@ index 68a248fbb..41a3feb30 100644
 +        .body(Body::from(
 +            serde_json::json!({
 +                "source_entity_type": source_type,
-+                "source_entity_id": "source-1",
++                "source_entity_id": source_id,
 +                "entity_type": "crm_company",
 +                "entity_id": "target",
 +            })
@@ -414,7 +431,7 @@ index 68a248fbb..41a3feb30 100644
 +        let access = TestAccessService::allow();
 +        let checks = access.access_checks.clone();
 +
-+        let (status, created) = create_mention(access.clone(), source_type).await;
++        let (status, created) = create_mention(access.clone(), source_type, "source-1").await;
 +        assert_eq!(status, StatusCode::CREATED, "{source_type}");
 +        assert_eq!(
 +            created,
@@ -434,7 +451,8 @@ index 68a248fbb..41a3feb30 100644
 +#[tokio::test]
 +async fn mention_sources_without_access_are_refused() {
 +    for (source_type, _) in MENTION_SOURCES {
-+        let (status, created) = create_mention(TestAccessService::deny(), source_type).await;
++        let (status, created) =
++            create_mention(TestAccessService::deny(), source_type, "source-1").await;
 +        assert_eq!(status, StatusCode::UNAUTHORIZED, "{source_type}");
 +        assert!(created.is_empty());
 +        assert_eq!(
@@ -450,9 +468,68 @@ index 68a248fbb..41a3feb30 100644
 +    let access = TestAccessService::allow();
 +    let checks = access.access_checks.clone();
 +
-+    let (status, created) = create_mention(access, "crm_pipeline").await;
++    let (status, created) = create_mention(access, "crm_pipeline", "source-1").await;
 +
 +    assert_eq!(status, StatusCode::BAD_REQUEST);
 +    assert!(created.is_empty());
 +    assert!(checks.lock().unwrap().is_empty());
 +}
++
++#[tokio::test]
++async fn a_merged_company_source_is_stored_under_the_company_it_was_merged_into() {
++    let (old, current) = (Uuid::from_u128(1), Uuid::from_u128(2));
++    let access = TestAccessService {
++        merged_companies: [(old, current)].into(),
++        ..TestAccessService::allow()
++    };
++    let checks = access.access_checks.clone();
++
++    let (status, created) = create_mention(access, "crm_company", &old.to_string()).await;
++
++    assert_eq!(status, StatusCode::CREATED);
++    assert_eq!(
++        created,
++        vec![("crm_company".to_string(), current.to_string())]
++    );
++    assert_eq!(
++        *checks.lock().unwrap(),
++        vec![(
++            current.to_string(),
++            EntityType::CrmCompany,
++            AccessLevel::Edit
++        )]
++    );
++}
+diff --git a/crates/comms/channels/outbound/src/entity_access_comment_parents.rs b/crates/comms/channels/outbound/src/entity_access_comment_parents.rs
+index 23a273ebf..ad4231cda 100644
+--- a/crates/comms/channels/outbound/src/entity_access_comment_parents.rs
++++ b/crates/comms/channels/outbound/src/entity_access_comment_parents.rs
+@@ -54,16 +54,18 @@ impl<E: EntityAccessService> CommentParentAccess for EntityAccessCommentParents<
+         let Ok(viewer) = MacroUserIdStr::try_from(viewer.to_string()) else {
+             return Ok(false);
+         };
+-        match self
+-            .entity_access_service
+-            .check_access(
+-                Some(&viewer.0),
+-                parent_entity_id,
+-                entity_type,
+-                AccessLevel::View,
+-            )
+-            .await
+-        {
++        // A mention keeps the id its source had when it was recorded, so a
++        // merged CRM record is checked under the record it was merged into.
++        let access = async {
++            let entity_id = self
++                .entity_access_service
++                .current_entity_id(parent_entity_id, entity_type)
++                .await?;
++            self.entity_access_service
++                .check_access(Some(&viewer.0), &entity_id, entity_type, AccessLevel::View)
++                .await
++        };
++        match access.await {
+             Ok(_) => Ok(true),
+             Err(
+                 AccessError::Unauthorized
