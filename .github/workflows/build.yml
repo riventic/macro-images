@@ -662,6 +662,18 @@ jobs:
           tar -xzf "$RUNNER_TEMP/$b" -C "$tools"
           echo "$tools/bin" >> "$GITHUB_PATH"
           echo "$tools/binaryen-version_$BINARYEN_VERSION/bin" >> "$GITHUB_PATH"
+          # Upstream's recipes start each build as `mj <options> -- <command>`
+          # (tooling/mj). mj only measures the command for upstream's telemetry
+          # and is off in CI, so this stand-in runs the command as it is.
+          cat > "$tools/bin/mj" <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          while [ $# -gt 0 ] && [ "$1" != -- ]; do shift; done
+          [ $# -gt 1 ] || { echo "mj: no command after --" >&2; exit 2; }
+          shift
+          exec "$@"
+          EOF
+          chmod +x "$tools/bin/mj"
       - name: Build WebAssembly modules
         working-directory: upstream/apps/web
         # Upstream's static build runs `dev:prepare` first (xtask_local
