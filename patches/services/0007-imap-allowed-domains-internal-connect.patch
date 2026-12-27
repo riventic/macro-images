@@ -1,5 +1,4 @@
 diff --git a/crates/email/email/core/src/mailbox/imap_connection.rs b/crates/email/email/core/src/mailbox/imap_connection.rs
-index 75a4798..f1c0543 100644
 --- a/crates/email/email/core/src/mailbox/imap_connection.rs
 +++ b/crates/email/email/core/src/mailbox/imap_connection.rs
 @@ -84,6 +84,8 @@ pub enum ImapConnectionError {
@@ -26,7 +25,7 @@ index 75a4798..f1c0543 100644
  impl<R: ImapConnectionRepository, G: ImapConnectionGateway, F: ImapConnectionEnrollment>
      ImapConnectionService<R, G, F>
  {
-@@ -240,6 +250,7 @@ impl<R: ImapConnectionRepository, G: ImapConnectionGateway, F: ImapConnectionEnr
+@@ -239,6 +249,7 @@ impl<R: ImapConnectionRepository, G: ImapConnectionGateway, F: ImapConnectionEnr
          if is_private_relay(&input.email_address.0) {
              return Err(ImapConnectionError::AddressUnverified);
          }
@@ -34,7 +33,7 @@ index 75a4798..f1c0543 100644
          self.gateway.discover(actor, &input.email_address.0).await
      }
      #[tracing::instrument(skip_all, fields(connection.request_id = %input.request_id), err)]
-@@ -255,6 +266,7 @@ impl<R: ImapConnectionRepository, G: ImapConnectionGateway, F: ImapConnectionEnr
+@@ -254,6 +265,7 @@ impl<R: ImapConnectionRepository, G: ImapConnectionGateway, F: ImapConnectionEnr
          if is_private_relay(&input.email_address.0) {
              return Err(ImapConnectionError::AddressUnverified);
          }
@@ -43,16 +42,15 @@ index 75a4798..f1c0543 100644
              Some(attempt) => {
                  if input
 diff --git a/crates/types/models/email_types/src/email/service/link.rs b/crates/types/models/email_types/src/email/service/link.rs
-index dd4e42d..0b1e063 100644
 --- a/crates/types/models/email_types/src/email/service/link.rs
 +++ b/crates/types/models/email_types/src/email/service/link.rs
-@@ -55,6 +55,31 @@ impl Link {
- /// User rollout shared by the chooser and IMAP account enrollment.
- pub const IMAP_CONNECTIONS_FLAG: &str = "enable-imap-connections";
+@@ -52,6 +52,31 @@ impl Link {
+     }
+ }
  
 +/// Whether `address` may connect over IMAP under `IMAP_ALLOWED_DOMAINS`, a
 +/// comma-separated list of email domains read once. When set, the list
-+/// replaces the [`IMAP_CONNECTIONS_FLAG`] rollout: `Some(true)` for an address
++/// replaces the `enable-imap-connections` rollout: `Some(true)` for an address
 +/// at a listed domain, else `Some(false)`. `None` when unset or blank, which
 +/// leaves the decision to the rollout flag.
 +pub fn imap_address_allowed(address: &str) -> Option<bool> {
@@ -79,7 +77,6 @@ index dd4e42d..0b1e063 100644
  pub enum UserProvider {
      Gmail,
 diff --git a/services/authentication_service/src/api/link/outlook.rs b/services/authentication_service/src/api/link/outlook.rs
-index 66ad572..85ec882 100644
 --- a/services/authentication_service/src/api/link/outlook.rs
 +++ b/services/authentication_service/src/api/link/outlook.rs
 @@ -281,6 +281,11 @@ async fn connection_providers(
@@ -95,7 +92,6 @@ index 66ad572..85ec882 100644
                  Some(flags) => flags
                      .load(user)
 diff --git a/services/email_service/src/api/imap.rs b/services/email_service/src/api/imap.rs
-index 6f930df..ee51d1c 100644
 --- a/services/email_service/src/api/imap.rs
 +++ b/services/email_service/src/api/imap.rs
 @@ -16,6 +16,7 @@ use macro_authorization_core::models::CredentialOrigin;
@@ -171,7 +167,6 @@ index 6f930df..ee51d1c 100644
      origin: &CredentialOrigin,
      attribution: CredentialAttribution,
 diff --git a/services/email_service/src/outbound/imap_connection.rs b/services/email_service/src/outbound/imap_connection.rs
-index f664a8d..aaa5ca3 100644
 --- a/services/email_service/src/outbound/imap_connection.rs
 +++ b/services/email_service/src/outbound/imap_connection.rs
 @@ -18,6 +18,35 @@ use uuid::Uuid;
@@ -210,7 +205,7 @@ index f664a8d..aaa5ca3 100644
  pub(super) fn failure(error: sqlx::Error) -> ImapConnectionError {
      tracing::error!(error=?email_outbound::mailbox_pg::database_failure(&error),"IMAP connection persistence failed");
      ImapConnectionError::Unavailable
-@@ -873,6 +902,9 @@ pub struct ImapEnrollment(pub Option<feature_flags_outbound::posthog::PostHogFea
+@@ -873,6 +902,9 @@ pub struct ImapEnrollment(pub Option<feature_flags_outbound::FeatureFlagsClient>
  impl ImapConnectionEnrollment for ImapEnrollment {
      async fn enabled(&self, actor: &MacroUserIdStr<'_>) -> bool {
          use feature_flags_core::FeatureFlags;
