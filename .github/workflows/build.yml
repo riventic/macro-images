@@ -29,7 +29,8 @@ on:
 permissions: {}
 
 concurrency:
-  group: build-${{ github.event.inputs.ref || 'configured' }}
+  # One group: two refs can name the same commit and would push the same tag.
+  group: build
   cancel-in-progress: false
 
 env:
