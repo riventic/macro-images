@@ -15,7 +15,7 @@ ARG MACRO_REVISION
 LABEL org.opencontainers.image.title="Macro init (unofficial)" \
       org.opencontainers.image.description="Macro migrations and setup, from macro-inc/macro ${MACRO_VERSION}" \
       org.opencontainers.image.source="https://github.com/riventic/macro-images" \
-      org.opencontainers.image.url="https://github.com/macro-inc/macro/tree/${MACRO_VERSION}" \
+      org.opencontainers.image.url="https://github.com/macro-inc/macro/tree/${MACRO_REVISION}" \
       org.opencontainers.image.version="${MACRO_VERSION}" \
       org.opencontainers.image.revision="${MACRO_REVISION}" \
       org.opencontainers.image.licenses="AGPL-3.0-only"

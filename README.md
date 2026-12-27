@@ -1,13 +1,13 @@
 # macro-images
 
-**Unofficial** container images of [Macro](https://github.com/macro-inc/macro) (`macro-inc/macro`), built from upstream release tags on GitHub-hosted runners and published to `ghcr.io/riventic/macro-*`.
+**Unofficial** container images of [Macro](https://github.com/macro-inc/macro) (`macro-inc/macro`), built from an upstream release tag or branch commit (§What a build takes) on GitHub-hosted runners and published to `ghcr.io/riventic/macro-*`.
 
 Not affiliated with or endorsed by Macro. Upstream does not publish server images yet ([macro-inc/macro#6447](https://github.com/macro-inc/macro/issues/6447)). Delete this repo once official images exist.
 
 ## What this repo holds
 
-- Build workflows, Dockerfiles and a small set of source patches (§Patches). No Macro source is copied here — each build checks out `macro-inc/macro` at an exact release tag.
-- Every image carries the label `org.opencontainers.image.source` + `org.opencontainers.image.revision` naming the upstream tag and commit it was built from (AGPL-3.0 §6: corresponding source). `macro-services` and `macro-transcriber` also carry `ai.riventic.macro-images.revision`: the commit of this repo whose patches (`patches/services/`, `patches/transcriber/`) were applied on top.
+- Build workflows, Dockerfiles and a small set of source patches (§Patches). No Macro source is copied here — each build checks out `macro-inc/macro` at one exact commit.
+- Every image carries the label `org.opencontainers.image.source` + `org.opencontainers.image.revision` naming the upstream commit it was built from (AGPL-3.0 §6: corresponding source). `macro-services` and `macro-transcriber` also carry `ai.riventic.macro-images.revision`: the commit of this repo whose patches (`patches/services/`, `patches/transcriber/`) were applied on top.
 
 ## Patches
 
@@ -26,11 +26,11 @@ Not affiliated with or endorsed by Macro. Upstream does not publish server image
 | `0009-notification-email-smtp.patch` | The notification service sends email (digests) through SES only, also in local mode, where `authentication_service` already uses SMTP. Without an SES endpoint every email fails and SQS delivers it again without end. The patch uses the shared `ses_client` SMTP transport when `SMTP_HOST` is set (HTML body only: no reply-to address, no plain-text part) and lets that client parse a named sender (`"Name (via Macro)" <address>`). |
 | `transcriber/0001-on-prem-stt-sidecar.patch` | Upstream's transcription agent uses LiveKit Cloud inference (AssemblyAI), so call audio leaves the host. The patch replaces it with `onprem_stt.SpeechSidecarSTT`: Silero VAD cuts each participant's audio into utterances, and each utterance goes as one WAV to a faster-whisper sidecar's `POST /transcribe` at `SPEECH_SERVICE_URL` (required). Each final transcript carries one timed word spanning the utterance (VAD offsets), the shape the agent reads to place a segment on the call timeline. The patch drops upstream's speech-onset start correction: without interim transcripts a turn's text arrives only after decoding, by when the next turn may have started, and the turn would take that turn's onset; the VAD offsets need no correction. A refused or failed utterance is logged and skipped, with no retry (the sidecar keeps decoding a timed-out request) and without the unrecoverable STT error that would close the participant's session. Utterances over 59 s are cut to 59 s (the sidecar refuses over 60 s); VAD segments under 0.25 s are not sent. `SPEECH_SERVICE_URL` is read in `prewarm`, because the image build imports `transcriber.py`. Lost against AssemblyAI: interim transcripts and the last utterance of a participant who leaves mid-decode. Pins `httpx` and `python-dotenv` exactly. |
 
-A patch changes the binaries of a tag that already has an image, so the daily build does not pick it up: run the workflow with `tag=<tag>` and `force=services` (or `force=transcriber` for a transcriber patch). That overwrites the tag, so deployments must pin by digest (they do).
+A patch changes the binaries of a tag that already has an image, so the daily build does not pick it up: run the workflow with the same `kind` and `ref` (for a branch: `main@<sha>`) and `force=services` (or `force=transcriber` for a transcriber patch). That overwrites the tag, so deployments must pin by digest (they do).
 
 ## Images
 
-All tagged with the upstream release tag (`v2026.10.26.1`, …). Pin by digest.
+All tagged with the upstream release tag (`v2026.10.26.1`, …) or, for a branch, `<branch>-<commit date>-<sha>` (`main-20261214-2d86135ba2`). Pin by digest.
 
 | Image | Content | Built from |
 |---|---|---|
@@ -48,13 +48,26 @@ All tagged with the upstream release tag (`v2026.10.26.1`, …). Pin by digest.
 
 Binaries in `macro-services`: `agent_harness_service`, `authentication_service`, `calendar_service`, `connection_gateway_service`, `contacts_service`, `document_storage_service`, `document_upload_finalizer_local_worker`, `email_service`, `event_stream_service`, `image_proxy_service`, `notification_service`, `pubsub_workers`, `search_processing_service`, `slack_import_worker`, `static_file_service`, `unfurl_service`, plus the one-shot `backfill_task_embeddings` (patch 0004). Production features only — upstream's local-only `return_passwordless_code` / `no_rate_limit` are not enabled.
 
+## What a build takes
+
+`upstream.conf` holds the choice; a manual run can override it with `kind` + `ref`.
+
+| `UPSTREAM_KIND` | `UPSTREAM_REF` | Builds |
+|---|---|---|
+| `tag` | `latest` | newest upstream release |
+| `tag` | `v2026.12.12.0` | that release |
+| `branch` | `main` | newest commit of the branch |
+| `branch` | `main@<sha>` | that commit (40 characters); it must be on the branch |
+
+`latest` can be old code: since 2026-12-09 upstream develops in a private repository, and the public tags `v2026.12.10.2` to `v2026.12.18.0` all point to the same commit. `main` gets the code later, in bulk pushes.
+
 ## How a build runs
 
-`.github/workflows/build.yml` — manual (`workflow_dispatch`, optional `tag`, `force`) or daily (latest upstream release). Images are built per group — `services`, `web`, `node` (the three upstream Dockerfiles), `init`, `opensearch`, `transcriber`, `ai-editing` — and a group is built only when one of its images is missing for the tag. `force` names groups to rebuild anyway (`init,web`, or `all`).
+`.github/workflows/build.yml` — manual (`workflow_dispatch`, optional `kind` + `ref`, `force`) or daily (`upstream.conf`). Images are built per group — `services`, `web`, `node` (the three upstream Dockerfiles), `init`, `opensearch`, `transcriber`, `ai-editing` — and a group is built only when one of its images is missing for the tag. `force` names groups to rebuild anyway (`init,web`, or `all`).
 
 | Job | Token | Does |
 |---|---|---|
-| `resolve` | `packages: read` | tag → commit SHA; lists the groups to build |
+| `resolve` | `contents: read`, `packages: read` | tag or branch → commit SHA (`scripts/resolve-upstream.sh`); lists the groups to build |
 | `services-build` | `contents: read` | one job per binary (matrix; one 16 GB runner each, shared crates through sccache on the Actions cache), uploads the binary and its `cargo --timings` report (`services-cargo-timings-<bin>`, 30 days) |
 | `services-image` | `packages: write` | packages the artifact, checks every binary's shared libraries, pushes |
 | `node-images` | `packages: write` | builds upstream Dockerfiles in BuildKit, pushes |
@@ -89,7 +102,8 @@ Jobs that run upstream code (`build.rs`, install scripts) never hold a write tok
 | No repository secrets; push with `GITHUB_TOKEN` (`packages: write`) | nothing to leak |
 | No `pull_request_target` | fork PRs must never get write access |
 | Third-party actions pinned to a full commit SHA | tags are mutable |
-| Build only upstream release tags, never `main` | reproducible, traceable to a release |
+| Every image is built from one resolved commit; its sha is in the `revision` label and, for a branch, in the image tag | reproducible: a branch moves, a commit does not |
+| Deploy a branch build only from a reviewed commit (`main@<sha>`) | upstream publishes `main` in bulk pushes, without a release |
 | Consumers pin images by digest | a tag can be re-pushed |
 
 ## License

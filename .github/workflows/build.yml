@@ -1,5 +1,5 @@
-# Builds unofficial Macro images from an upstream release tag and pushes them
-# to ghcr.io/riventic/macro-*.
+# Builds unofficial Macro images from an upstream release tag or branch commit
+# (upstream.conf) and pushes them to ghcr.io/riventic/macro-*.
 #
 # Trust split: jobs that RUN upstream code (cargo build.rs, bun install
 # scripts) hold a read-only token and hand their output on as an artifact.
@@ -10,8 +10,13 @@ name: build
 on:
   workflow_dispatch:
     inputs:
-      tag:
-        description: "Upstream release tag (e.g. v2026.10.26.1). Empty = latest release."
+      kind:
+        description: "What `ref` names. configured = use upstream.conf and leave `ref` empty."
+        type: choice
+        options: [configured, tag, branch]
+        default: configured
+      ref:
+        description: "tag: v2026.12.12.0 or latest. branch: main or main@<40-character sha>."
         required: false
         default: ""
       force:
@@ -24,7 +29,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: build-${{ github.event.inputs.tag || 'latest' }}
+  group: build-${{ github.event.inputs.ref || 'configured' }}
   cancel-in-progress: false
 
 env:
@@ -36,6 +41,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
+      contents: read
       packages: read
     outputs:
       tag: ${{ steps.r.outputs.tag }}
@@ -44,6 +50,9 @@ jobs:
       # ai-editing.
       todo: ${{ steps.r.outputs.todo }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Log in to GHCR (read)
         uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
         with:
@@ -51,22 +60,18 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ github.token }}
       - id: r
-        name: Resolve tag and decide whether to build
+        name: Resolve the upstream commit and decide whether to build
         env:
           GH_TOKEN: ${{ github.token }}
-          INPUT_TAG: ${{ github.event.inputs.tag }}
+          INPUT_KIND: ${{ github.event.inputs.kind != 'configured' && github.event.inputs.kind || '' }}
+          INPUT_REF: ${{ github.event.inputs.ref }}
           FORCE: ${{ github.event.inputs.force }}
         run: |
           set -euo pipefail
-          tag="${INPUT_TAG:-}"
-          if [ -z "$tag" ]; then
-            tag=$(gh api "repos/$UPSTREAM/releases/latest" --jq .tag_name)
-          fi
-          if ! [[ "$tag" =~ ^v[0-9]+(\.[0-9]+)+$ ]]; then
-            echo "::error::unexpected tag format: $tag"; exit 1
-          fi
-          sha=$(gh api "repos/$UPSTREAM/commits/$tag" --jq .sha)
-          [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad sha: $sha"; exit 1; }
+          resolved=$(scripts/resolve-upstream.sh)
+          echo "$resolved"
+          tag=$(sed -n 's/^tag=//p' <<<"$resolved")
+          sha=$(sed -n 's/^sha=//p' <<<"$resolved")
 
           # A group is built when any of its images is missing for this tag,
           # or when FORCE names it.
@@ -390,7 +395,7 @@ jobs:
           labels: |
             org.opencontainers.image.title=${{ matrix.image }} (unofficial)
             org.opencontainers.image.source=https://github.com/riventic/macro-images
-            org.opencontainers.image.url=https://github.com/macro-inc/macro/tree/${{ env.TAG }}
+            org.opencontainers.image.url=https://github.com/macro-inc/macro/tree/${{ env.SHA }}
             org.opencontainers.image.version=${{ env.TAG }}
             org.opencontainers.image.revision=${{ env.SHA }}
             org.opencontainers.image.licenses=AGPL-3.0-only
@@ -468,7 +473,7 @@ jobs:
           labels: |
             org.opencontainers.image.title=macro-ai-editing-worker (unofficial)
             org.opencontainers.image.source=https://github.com/riventic/macro-images
-            org.opencontainers.image.url=https://github.com/macro-inc/macro/tree/${{ env.TAG }}
+            org.opencontainers.image.url=https://github.com/macro-inc/macro/tree/${{ env.SHA }}
             org.opencontainers.image.version=${{ env.TAG }}
             org.opencontainers.image.revision=${{ env.SHA }}
             org.opencontainers.image.licenses=AGPL-3.0-only
@@ -540,7 +545,7 @@ jobs:
           labels: |
             org.opencontainers.image.title=macro-transcriber (unofficial)
             org.opencontainers.image.source=https://github.com/riventic/macro-images
-            org.opencontainers.image.url=https://github.com/macro-inc/macro/tree/${{ env.TAG }}
+            org.opencontainers.image.url=https://github.com/macro-inc/macro/tree/${{ env.SHA }}
             org.opencontainers.image.version=${{ env.TAG }}
             org.opencontainers.image.revision=${{ env.SHA }}
             org.opencontainers.image.licenses=AGPL-3.0-only
