@@ -1,8 +1,7 @@
 diff --git a/crates/documents/documents/core/src/ports.rs b/crates/documents/documents/core/src/ports.rs
-index f1068cd..45f1572 100644
 --- a/crates/documents/documents/core/src/ports.rs
 +++ b/crates/documents/documents/core/src/ports.rs
-@@ -393,6 +393,14 @@ pub trait PresignedUploadUrlPort: Send + Sync + 'static {
+@@ -401,6 +401,14 @@ pub trait PresignedUploadUrlPort: Send + Sync + 'static {
          key: &str,
      ) -> impl Future<Output = anyhow::Result<bool>> + Send;
  
@@ -18,10 +17,9 @@ index f1068cd..45f1572 100644
      fn get_snapshot(
          &self,
 diff --git a/crates/documents/documents/core/src/service.rs b/crates/documents/documents/core/src/service.rs
-index 999a666..82607a5 100644
 --- a/crates/documents/documents/core/src/service.rs
 +++ b/crates/documents/documents/core/src/service.rs
-@@ -570,17 +570,24 @@ impl<
+@@ -552,17 +552,24 @@ impl<
          )
      }
  
@@ -56,7 +54,7 @@ index 999a666..82607a5 100644
      }
  
      async fn get_editable_url(
-@@ -603,7 +610,7 @@ impl<
+@@ -585,7 +592,7 @@ impl<
          let document_key =
              build_cloud_storage_bucket_document_key(owner, document_id, document_version_id);
  
@@ -65,7 +63,7 @@ index 999a666..82607a5 100644
          Ok(LocationResponseData::PresignedUrl(signed_url))
      }
  
-@@ -622,7 +629,7 @@ impl<
+@@ -604,7 +611,7 @@ impl<
          let document_key =
              build_cloud_storage_bucket_document_key(owner, document_id, document_version_id);
  
@@ -74,7 +72,7 @@ index 999a666..82607a5 100644
          Ok(LocationResponseData::PresignedUrl(signed_url))
      }
  
-@@ -633,7 +640,7 @@ impl<
+@@ -615,7 +622,7 @@ impl<
      ) -> anyhow::Result<LocationResponseData> {
          let document_key = build_docx_to_pdf_converted_document_key(owner, document_id);
  
@@ -83,7 +81,7 @@ index 999a666..82607a5 100644
          Ok(LocationResponseData::PresignedUrl(signed_url))
      }
  
-@@ -654,6 +661,17 @@ impl<
+@@ -636,6 +643,17 @@ impl<
                  .map_err(Into::into)?
          };
  
@@ -102,10 +100,9 @@ index 999a666..82607a5 100644
          let distribution_url = &self.cloudfront_config.distribution_url;
  
 diff --git a/crates/documents/documents/core/src/service/tests.rs b/crates/documents/documents/core/src/service/tests.rs
-index 308440a..651e2a8 100644
 --- a/crates/documents/documents/core/src/service/tests.rs
 +++ b/crates/documents/documents/core/src/service/tests.rs
-@@ -135,6 +135,13 @@ impl PresignedUploadUrlPort for TestUploadUrlPort {
+@@ -136,6 +136,13 @@ impl PresignedUploadUrlPort for TestUploadUrlPort {
      async fn document_object_exists(&self, _key: &str) -> anyhow::Result<bool> {
          Ok(false)
      }
@@ -119,7 +116,7 @@ index 308440a..651e2a8 100644
      async fn put_document_storage_presigned_url(
          &self,
          _key: &str,
-@@ -2414,6 +2421,13 @@ struct RecordingUploadUrlPort {
+@@ -2430,6 +2437,13 @@ struct RecordingUploadUrlPort {
  }
  
  impl PresignedUploadUrlPort for RecordingUploadUrlPort {
@@ -134,10 +131,9 @@ index 308440a..651e2a8 100644
          self.deletions.lock().unwrap().push(key.to_string());
          if self.fail_delete {
 diff --git a/crates/documents/documents/outbound/src/s3_upload_url.rs b/crates/documents/documents/outbound/src/s3_upload_url.rs
-index 004c5d6..d1f2667 100644
 --- a/crates/documents/documents/outbound/src/s3_upload_url.rs
 +++ b/crates/documents/documents/outbound/src/s3_upload_url.rs
-@@ -74,6 +74,25 @@ impl PresignedUploadUrlPort for S3UploadUrlAdapter {
+@@ -81,6 +81,25 @@ impl PresignedUploadUrlPort for S3UploadUrlAdapter {
          }
      }
  
@@ -163,8 +159,80 @@ index 004c5d6..d1f2667 100644
      // The key starts with the owner's id, an email: never recorded.
      #[tracing::instrument(skip(self, key), err)]
      async fn put_document_storage_presigned_url(
+diff --git a/services/document_storage_service/src/api/documents/export_document.rs b/services/document_storage_service/src/api/documents/export_document.rs
+--- a/services/document_storage_service/src/api/documents/export_document.rs
++++ b/services/document_storage_service/src/api/documents/export_document.rs
+@@ -2,7 +2,7 @@ use std::str::FromStr;
+ 
+ use crate::api::context::ApiContext;
+ use crate::api::context::{AuthorizationService, EntityAccessService};
+-use crate::service::cloudfront::{get_cloudfront_signed_options, get_presigned_url};
++use crate::service::cloudfront::document_object_url;
+ use axum::{
+     Extension, Json,
+     extract::{Path, State},
+@@ -14,7 +14,6 @@ use entity_access_inbound::axum_extractors::DocumentAccessExtractor;
+ use model_owner::Owner;
+ use office_assets_core::OfficeAssetError;
+ use office_runtime_core::{OfficeRuntimeError, OfficeSyncRoomPort, SyncedOfficeExport};
+-use s3_key::document_key_url_path;
+ use sha2::{Digest, Sha256};
+ use shared_types::{
+     document::{DocumentBasic, FileType, response::LocationResponseData},
+@@ -272,22 +271,9 @@ pub(crate) fn office_export_cache_key(document_id: &str, version: &str, extensio
+     )
+ }
+ 
+-fn sign_office_export_key(ctx: &ApiContext, key: &str) -> anyhow::Result<String> {
+-    let signed_options = get_cloudfront_signed_options(
+-        &ctx.config
+-            .document_storage_service_cloudfront_signer_public_key_id,
+-        ctx.config
+-            .document_storage_service_cloudfront_signer_private_key
+-            .as_ref(),
+-        ctx.config
+-            .document_storage_service_presigned_url_expiry_seconds,
+-    )?;
+-    get_presigned_url(
+-        &ctx.config
+-            .document_storage_service_cloudfront_distribution_url,
+-        &document_key_url_path(key),
+-        &signed_options,
+-    )
++/// Download URL for `key`: CloudFront-signed, in local mode S3-presigned.
++async fn sign_office_export_key(ctx: &ApiContext, key: &str) -> anyhow::Result<String> {
++    document_object_url(&ctx.s3_client, &ctx.config, key).await
+ }
+ 
+ #[tracing::instrument(skip_all, fields(document_id = %document_id, cache_hit))]
+@@ -325,6 +311,7 @@ async fn export_live_office_via_runtime(
+         if exists {
+             tracing::Span::current().record("cache_hit", true);
+             let url = sign_office_export_key(ctx, &cache_key)
++                .await
+                 .map_err(UnifiedOfficeExportError::Internal)?;
+             return Ok(UnifiedOfficeExport::Ready(url));
+         }
+@@ -364,7 +351,9 @@ async fn cache_and_sign_office_export(
+             .await
+             .map_err(UnifiedOfficeExportError::Internal)?;
+     }
+-    sign_office_export_key(ctx, &cache_key).map_err(UnifiedOfficeExportError::Internal)
++    sign_office_export_key(ctx, &cache_key)
++        .await
++        .map_err(UnifiedOfficeExportError::Internal)
+ }
+ 
+ #[tracing::instrument(skip_all, fields(document_id = %document_id, cache_hit))]
+@@ -391,6 +380,7 @@ async fn try_export_unified_office(
+         if exists {
+             tracing::Span::current().record("cache_hit", true);
+             let url = sign_office_export_key(ctx, &cache_key)
++                .await
+                 .map_err(UnifiedOfficeExportError::Internal)?;
+             return Ok(UnifiedOfficeExport::Ready(url));
+         }
 diff --git a/services/document_storage_service/src/api/documents/location.rs b/services/document_storage_service/src/api/documents/location.rs
-index bd5e4dc..e13e96e 100644
 --- a/services/document_storage_service/src/api/documents/location.rs
 +++ b/services/document_storage_service/src/api/documents/location.rs
 @@ -10,7 +10,9 @@ use {
@@ -236,95 +304,7 @@ index bd5e4dc..e13e96e 100644
      let signed_options = get_cloudfront_signed_options(
          &state
              .config
-diff --git a/services/document_storage_service/src/outbound/docx_export.rs b/services/document_storage_service/src/outbound/docx_export.rs
-index 6e06bea..e1af7e3 100644
---- a/services/document_storage_service/src/outbound/docx_export.rs
-+++ b/services/document_storage_service/src/outbound/docx_export.rs
-@@ -12,7 +12,6 @@ use documents_outbound::docx_live_flag::FlaggedDocxLive;
- use feature_flags_outbound::posthog::PostHogFeatureFlags;
- use model_owner::Owner;
- use s3_key::build_original_docx_key;
--use s3_key::document_key_url_path;
- use sha2::{Digest, Sha256};
- use shared_types::document::BomPart;
- use sync_service_client::document_state::DocumentStateError;
-@@ -20,7 +19,7 @@ use tokio::sync::Semaphore;
- use tracing::Instrument;
- 
- use crate::api::context::ApiContext;
--use crate::service::cloudfront::{get_cloudfront_signed_options, get_presigned_url};
-+use crate::service::cloudfront::document_object_url;
- use crate::service::s3::S3;
- 
- #[derive(Debug, thiserror::Error)]
-@@ -122,22 +121,9 @@ async fn kept_original_key(
-     Ok(kept.then_some(key))
- }
- 
--fn sign_document_key(ctx: &ApiContext, key: &str) -> anyhow::Result<String> {
--    let signed_options = get_cloudfront_signed_options(
--        &ctx.config
--            .document_storage_service_cloudfront_signer_public_key_id,
--        ctx.config
--            .document_storage_service_cloudfront_signer_private_key
--            .as_ref(),
--        ctx.config
--            .document_storage_service_presigned_url_expiry_seconds,
--    )?;
--    get_presigned_url(
--        &ctx.config
--            .document_storage_service_cloudfront_distribution_url,
--        &document_key_url_path(key),
--        &signed_options,
--    )
-+/// Download URL for `key`: CloudFront-signed, in local mode S3-presigned.
-+async fn sign_document_key(ctx: &ApiContext, key: &str) -> anyhow::Result<String> {
-+    document_object_url(&ctx.s3_client, &ctx.config, key).await
- }
- 
- impl DocxExportStore for ApiContext {
-@@ -155,7 +141,7 @@ impl DocxExportStore for ApiContext {
-         parts: Vec<BomPart>,
-     ) -> Result<String, Self::Err> {
-         let key = store_export(&self.s3_client, document_id, parts).await?;
--        Ok(sign_document_key(self, &key)?)
-+        Ok(sign_document_key(self, &key).await?)
-     }
- 
-     async fn without_parts(&self, document_id: &str) -> Result<UploadWithoutParts, Self::Err> {
-@@ -163,9 +149,9 @@ impl DocxExportStore for ApiContext {
-             .await
-             .map_err(anyhow::Error::from)?;
-         if let Some(key) = kept_original_key(&self.s3_client, &document.owner, document_id).await? {
--            return Ok(UploadWithoutParts::KeptOriginal(sign_document_key(
--                self, &key,
--            )?));
-+            return Ok(UploadWithoutParts::KeptOriginal(
-+                sign_document_key(self, &key).await?,
-+            ));
-         }
-         let created_at = sqlx::query_scalar!(
-             r#"SELECT "createdAt" FROM "Document" WHERE id = $1"#,
-@@ -213,7 +199,7 @@ impl DocxLiveCopy for ApiContext {
-         if !self.s3_client.exists(&key).await? {
-             return Ok(None);
-         }
--        Ok(Some(sign_document_key(self, &key)?))
-+        Ok(Some(sign_document_key(self, &key).await?))
-     }
- 
-     #[tracing::instrument(
-@@ -271,7 +257,7 @@ impl DocxLiveCopy for ApiContext {
-             .upload_document(&key, built.docx)
-             .instrument(tracing::info_span!("export.store"))
-             .await?;
--        Ok(LiveBuild::Ready(sign_document_key(self, &key)?))
-+        Ok(LiveBuild::Ready(sign_document_key(self, &key).await?))
-     }
- }
- 
 diff --git a/services/document_storage_service/src/service/cloudfront.rs b/services/document_storage_service/src/service/cloudfront.rs
-index 32092bd..d8b8d6b 100644
 --- a/services/document_storage_service/src/service/cloudfront.rs
 +++ b/services/document_storage_service/src/service/cloudfront.rs
 @@ -1,8 +1,42 @@
@@ -371,11 +351,10 @@ index 32092bd..d8b8d6b 100644
  #[tracing::instrument(skip(private_key), err)]
  pub(crate) fn get_cloudfront_signed_options(
 diff --git a/services/document_storage_service/src/service/s3.rs b/services/document_storage_service/src/service/s3.rs
-index 79b8ce0..3d3cdc1 100644
 --- a/services/document_storage_service/src/service/s3.rs
 +++ b/services/document_storage_service/src/service/s3.rs
-@@ -69,6 +69,25 @@ impl S3Client {
-             .await
+@@ -92,6 +92,25 @@ impl S3Client {
+         .await
      }
  
 +    /// Browser-facing presigned GET for an object in the document storage bucket.

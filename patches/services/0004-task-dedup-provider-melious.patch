@@ -1,5 +1,4 @@
 diff --git a/crates/ai/primitives/embedding/src/embedding_provider/openai.rs b/crates/ai/primitives/embedding/src/embedding_provider/openai.rs
-index 60de1c6..be2d151 100644
 --- a/crates/ai/primitives/embedding/src/embedding_provider/openai.rs
 +++ b/crates/ai/primitives/embedding/src/embedding_provider/openai.rs
 @@ -44,6 +44,7 @@ fn truncate_for_embedding(text: &str) -> Cow<'_, str> {
@@ -57,34 +56,164 @@ index 60de1c6..be2d151 100644
              .input(EmbeddingInput::StringArray(
                  fields.iter().map(|(_, text)| text.clone()).collect(),
              ))
-diff --git a/crates/projects/tasks/task_dedup/cli/src/bin/backfill_task_embeddings.rs b/crates/projects/tasks/task_dedup/cli/src/bin/backfill_task_embeddings.rs
-index 6fcb765..1008754 100644
---- a/crates/projects/tasks/task_dedup/cli/src/bin/backfill_task_embeddings.rs
-+++ b/crates/projects/tasks/task_dedup/cli/src/bin/backfill_task_embeddings.rs
-@@ -155,10 +155,7 @@ impl ResolvedConfig {
-     fn local() -> Result<Self> {
-         let vars = Vars::new()?;
-         Ok(Self {
--            // The repo `.env` ships the docker-network DB host (`@postgres`),
--            // which isn't resolvable from the host shell, so hardcode the
--            // localhost URL for local runs.
--            database_url: "postgres://user:password@localhost:5432/macrodb".to_string(),
-+            database_url: vars.database_url.as_ref().to_string(),
-             // Resolve through the service URL crate so local runs use the host-reachable URL.
-             lexical_service_url: Env::Local.lexical_service_url()?,
-             internal_api_secret_key: vars.internal_api_secret_key.as_ref().to_string(),
-@@ -276,7 +273,8 @@ impl Context {
-             .map_err(anyhow::Error::from)?;
-         let lexical =
-             LexicalClient::new(config.internal_api_secret_key, config.lexical_service_url);
--        let embedder = TextEmbedding3Small::new(config.openai_api_key);
-+        let embedder =
-+            task_dedup_outbound::TaskDedupProvider::from_env()?.embedder(&config.openai_api_key)?;
-         let vector_db = PgTaskVectorDb::new(pg.clone());
-         Ok(Self {
-             pg,
+diff --git a/crates/projects/tasks/task_dedup/cli/src/bin/backfill_task_embeddings/main.rs b/crates/projects/tasks/task_dedup/cli/src/bin/backfill_task_embeddings/main.rs
+--- a/crates/projects/tasks/task_dedup/cli/src/bin/backfill_task_embeddings/main.rs
++++ b/crates/projects/tasks/task_dedup/cli/src/bin/backfill_task_embeddings/main.rs
+@@ -13,10 +13,9 @@ use std::process::ExitCode;
+ 
+ use anyhow::Context as _;
+ use clap::Parser as _;
+-use embedding::embedding_provider::openai::TextEmbedding3Small;
+ use lexical_client::LexicalClient;
+ use macro_env::Environment;
+-use task_dedup_outbound::postgres::PgTaskVectorDb;
++use task_dedup_outbound::{TaskDedupProvider, postgres::PgTaskVectorDb};
+ use tracing_subscriber::util::SubscriberInitExt as _;
+ 
+ use crate::core::{Report, backfill, clear};
+@@ -102,9 +101,10 @@ async fn run(cli: Cli) -> anyhow::Result<Outcome> {
+                     pg: pool.clone(),
+                     lexical: LexicalClient::new_without_redirects(
+                         target.lexical_key().await?,
+-                        target.lexical_url().to_string(),
++                        target.lexical_url()?.to_string(),
+                     ),
+-                    embedder: TextEmbedding3Small::new(embedding_key(environment, &target).await?),
++                    embedder: TaskDedupProvider::from_env()?
++                        .embedder(&embedding_key(environment, &target).await?)?,
+                     vector_db: PgTaskVectorDb::new(pool.clone()),
+                 })
+             } else {
+diff --git a/crates/projects/tasks/task_dedup/cli/src/bin/pull_task_corpus/main.rs b/crates/projects/tasks/task_dedup/cli/src/bin/pull_task_corpus/main.rs
+--- a/crates/projects/tasks/task_dedup/cli/src/bin/pull_task_corpus/main.rs
++++ b/crates/projects/tasks/task_dedup/cli/src/bin/pull_task_corpus/main.rs
+@@ -61,7 +61,7 @@ async fn run(cli: Cli) -> anyhow::Result<Outcome> {
+     let selection = cli.selection()?;
+     let target = Target::new(environment).await?;
+     let options = target.database_options(COMMAND, true).await?;
+-    let lexical_url = target.lexical_url();
++    let lexical_url = target.lexical_url()?;
+     tracing::info!(%environment, host = options.get_host(), %lexical_url, "starting read-only task corpus pull");
+ 
+     let pool = deployment::connect(options).await?;
+diff --git a/crates/projects/tasks/task_dedup/cli/src/operator/deployment.rs b/crates/projects/tasks/task_dedup/cli/src/operator/deployment.rs
+--- a/crates/projects/tasks/task_dedup/cli/src/operator/deployment.rs
++++ b/crates/projects/tasks/task_dedup/cli/src/operator/deployment.rs
+@@ -68,11 +68,12 @@ pub(crate) fn check_process_overrides(
+         if postgres
+             || deployment_override
+             || local_proxy
++            // The local stack names its lexical service with the override.
++            || (!matches!(environment, Environment::Local)
++                && key == LexicalServiceUrl::OVERRIDE_ENV_VAR_NAME)
+             || matches!(
+                 key.as_ref(),
+-                "LOG_SENSITIVE_BODIES"
+-                    | LexicalServiceUrl::OVERRIDE_ENV_VAR_NAME
+-                    | GoogleGenerativeAiApiUrl::OVERRIDE_ENV_VAR_NAME
++                "LOG_SENSITIVE_BODIES" | GoogleGenerativeAiApiUrl::OVERRIDE_ENV_VAR_NAME
+             )
+         {
+             bail!("unset {key:?} to use the selected deployment safely");
+@@ -136,21 +137,21 @@ impl Target {
+                 let value = self.secret(name).await?;
+                 remote_database_options(&value, name)?
+             }
+-            None => PgConnectOptions::new_without_pgpass()
+-                .host("127.0.0.1")
+-                .port(DATABASE_PORT)
+-                .username("user")
+-                .password("password")
+-                .database(DATABASE)
+-                .ssl_mode(PgSslMode::Disable),
++            None => local_database_options(std::env::var("DATABASE_URL").ok())?,
+         };
+ 
+         Ok(session_options(options, application_name, read_only))
+     }
+ 
+-    /// Return the deployment's fixed lexical endpoint.
+-    pub(crate) fn lexical_url(&self) -> LexicalServiceUrl {
+-        LexicalServiceUrl::default_for_environment(self.environment)
++    /// Return the deployment's lexical endpoint: fixed, except that the local stack may
++    /// override it.
++    pub(crate) fn lexical_url(&self) -> Result<LexicalServiceUrl> {
++        match self.environment {
++            Environment::Local => Ok(LexicalServiceUrl::new_for_environment(self.environment)?),
++            Environment::Develop | Environment::Production => {
++                Ok(LexicalServiceUrl::default_for_environment(self.environment))
++            }
++        }
+     }
+ 
+     /// Resolve the credential for the deployment's lexical endpoint.
+@@ -175,6 +176,23 @@ impl Target {
+     }
+ }
+ 
++/// `DATABASE_URL` when set (a self-hosted stack), else the local stack's published port.
++fn local_database_options(url: Option<String>) -> Result<PgConnectOptions> {
++    match url {
++        // The parse error could repeat the URL, which holds the password.
++        Some(url) => url
++            .parse()
++            .map_err(|_| anyhow::anyhow!("invalid PostgreSQL URL in DATABASE_URL")),
++        None => Ok(PgConnectOptions::new_without_pgpass()
++            .host("127.0.0.1")
++            .port(DATABASE_PORT)
++            .username("user")
++            .password("password")
++            .database(DATABASE)
++            .ssl_mode(PgSslMode::Disable)),
++    }
++}
++
+ fn database_secret(environment: Environment) -> Result<&'static str> {
+     match environment {
+         Environment::Develop => Ok("macro-db-dev"),
+diff --git a/crates/projects/tasks/task_dedup/cli/src/operator/deployment/test.rs b/crates/projects/tasks/task_dedup/cli/src/operator/deployment/test.rs
+--- a/crates/projects/tasks/task_dedup/cli/src/operator/deployment/test.rs
++++ b/crates/projects/tasks/task_dedup/cli/src/operator/deployment/test.rs
+@@ -46,7 +46,11 @@ fn remote_preflight_refuses_overrides_even_if_their_values_are_empty() {
+     assert!(
+         check_process_overrides(
+             Environment::Local,
+-            ["DATABASE_URL".into(), "LOCAL_AWS_URL".into()]
++            [
++                "DATABASE_URL".into(),
++                "LOCAL_AWS_URL".into(),
++                LexicalServiceUrl::OVERRIDE_ENV_VAR_NAME.into()
++            ]
+         )
+         .is_ok()
+     );
+@@ -67,11 +71,24 @@ async fn local_target_uses_fixed_endpoints_and_read_only_startup_options() {
+     );
+     assert!(matches!(options.get_ssl_mode(), PgSslMode::Disable));
+     assert_eq!(
+-        target.lexical_url().as_str(),
++        target.lexical_url().expect("lexical url").as_str(),
+         LexicalServiceUrl::local().as_str()
+     );
+ }
+ 
++#[test]
++fn local_database_url_replaces_the_published_port_and_never_leaks() {
++    let options =
++        local_database_options(Some("postgres://macro:p%40ss@postgres:5432/macrodb".into()))
++            .expect("self-hosted database");
++    assert_eq!(options.get_host(), "postgres");
++    assert_eq!(options.get_username(), "macro");
++
++    let error = local_database_options(Some("not a url with p%40ss".into()))
++        .expect_err("invalid database URL");
++    assert!(!format!("{error:#}").contains("p%40ss"));
++}
++
+ #[test]
+ fn deployment_selects_its_own_arn_and_requires_verified_primary_tls() {
+     for (env, name, other) in [
 diff --git a/crates/projects/tasks/task_dedup/outbound/src/cohere.rs b/crates/projects/tasks/task_dedup/outbound/src/cohere.rs
-index 0d41f82..c78ee5d 100644
 --- a/crates/projects/tasks/task_dedup/outbound/src/cohere.rs
 +++ b/crates/projects/tasks/task_dedup/outbound/src/cohere.rs
 @@ -24,6 +24,7 @@ const COHERE_RERANK_URL: &str = "https://api.cohere.com/v2/rerank";
@@ -125,7 +254,6 @@ index 0d41f82..c78ee5d 100644
              .json(&json!({
                  "model": self.model,
 diff --git a/crates/projects/tasks/task_dedup/outbound/src/lib.rs b/crates/projects/tasks/task_dedup/outbound/src/lib.rs
-index 29db7fc..2d02963 100644
 --- a/crates/projects/tasks/task_dedup/outbound/src/lib.rs
 +++ b/crates/projects/tasks/task_dedup/outbound/src/lib.rs
 @@ -17,3 +17,90 @@ use task_dedup_core::service::TaskDedupService;
@@ -220,7 +348,6 @@ index 29db7fc..2d02963 100644
 +    Ok((api_key, base_url.trim_end_matches('/').to_owned()))
 +}
 diff --git a/services/document_storage_service/src/server.rs b/services/document_storage_service/src/server.rs
-index 698d5bc..c039332 100644
 --- a/services/document_storage_service/src/server.rs
 +++ b/services/document_storage_service/src/server.rs
 @@ -40,7 +40,6 @@ use documents_inbound::axum_router::DocumentRouterState;
@@ -240,7 +367,7 @@ index 698d5bc..c039332 100644
      connection_gateway::ConnectionGatewayTaskDedupNotifier,
      judge::AgentDuplicateJudge,
      postgres::{PgTaskMatchRepo, PgTaskVectorDb},
-@@ -1663,11 +1662,7 @@ async fn run_server() -> anyhow::Result<()> {
+@@ -1760,11 +1759,7 @@ async fn run_server() -> anyhow::Result<()> {
          !openai_api_key.trim().is_empty(),
          "OpenAI API key is required for task dedup embeddings and dictation",
      );
@@ -253,7 +380,7 @@ index 698d5bc..c039332 100644
      let dictation_state = dictation_inbound::axum_router::DictationRouterState::new(
          dictation_core::DictationServiceImpl::new(
              dictation_outbound::WhisperTranscriber::new(&config.openai_api_key)?,
-@@ -1685,9 +1680,9 @@ async fn run_server() -> anyhow::Result<()> {
+@@ -1782,9 +1777,9 @@ async fn run_server() -> anyhow::Result<()> {
          authorization_state.clone(),
      );
      let task_dedup_service: Arc<dyn TaskDuplicateDetection> = Arc::new(TaskDedupService::new(

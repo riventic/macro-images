@@ -1,5 +1,4 @@
 diff --git a/crates/comms/channels/core/src/events.rs b/crates/comms/channels/core/src/events.rs
-index 34a6a6128..11a0355ab 100644
 --- a/crates/comms/channels/core/src/events.rs
 +++ b/crates/comms/channels/core/src/events.rs
 @@ -283,8 +283,8 @@ impl EventAccess for MentionTopicEvent {
@@ -14,11 +13,10 @@ index 34a6a6128..11a0355ab 100644
          let source_type = EntityType::from_str(&metadata.source.kind).map_err(|_| {
              AccessError::InvalidEntityId {
 diff --git a/crates/comms/channels/core/src/service.rs b/crates/comms/channels/core/src/service.rs
-index 418813c57..bbd6b93ed 100644
 --- a/crates/comms/channels/core/src/service.rs
 +++ b/crates/comms/channels/core/src/service.rs
-@@ -156,6 +156,25 @@ impl<R, E, P, F> ChannelServiceImpl<R, E, P, F> {
-     }
+@@ -165,6 +165,25 @@ fn mention_matches(mention: &EntityMention, options: &CreateEntityMentionOptions
+         && mention.user_id == options.user_id
  }
  
 +/// The record whose view access decides whether a reference is listed: a
@@ -43,7 +41,7 @@ index 418813c57..bbd6b93ed 100644
  fn require_user_actor(actor: &Sender) -> Result<MacroUserIdStr<'static>, ChannelMutationErr> {
      actor
          .as_user()
-@@ -1243,16 +1262,12 @@ where
+@@ -1261,16 +1280,12 @@ where
              .map_err(ChannelMessagesErr::Repo)?;
  
          // Channel rows are scoped to the viewer's channels in the repo; comment
@@ -64,7 +62,7 @@ index 418813c57..bbd6b93ed 100644
              .collect();
          let span = tracing::Span::current();
          span.record("comment_parents", parents.len());
-@@ -1269,12 +1284,10 @@ where
+@@ -1287,12 +1302,10 @@ where
                  }
              }
          }
@@ -82,10 +80,9 @@ index 418813c57..bbd6b93ed 100644
          span.record("references", references.len());
  
 diff --git a/crates/comms/channels/core/src/service/test.rs b/crates/comms/channels/core/src/service/test.rs
-index 13ab165b8..9609d09ef 100644
 --- a/crates/comms/channels/core/src/service/test.rs
 +++ b/crates/comms/channels/core/src/service/test.rs
-@@ -757,6 +757,51 @@ async fn attachment_references_withhold_comments_without_parent_access() {
+@@ -776,6 +776,51 @@ async fn attachment_references_withhold_comments_without_parent_access() {
      );
  }
  
@@ -138,10 +135,9 @@ index 13ab165b8..9609d09ef 100644
  
  // --- get_channel_messages_around tests ---
 diff --git a/crates/comms/channels/inbound/src/axum_router.rs b/crates/comms/channels/inbound/src/axum_router.rs
-index bea06f691..7c3e5a4ce 100644
 --- a/crates/comms/channels/inbound/src/axum_router.rs
 +++ b/crates/comms/channels/inbound/src/axum_router.rs
-@@ -693,25 +693,29 @@ pub async fn leave_channel_handler<
+@@ -710,25 +710,29 @@ pub async fn leave_channel_handler<
      Ok(StatusCode::OK)
  }
  
@@ -184,7 +180,7 @@ index bea06f691..7c3e5a4ce 100644
  }
  
  fn map_access_error(err: AccessError) -> ChannelsHandlerErr {
-@@ -753,7 +757,7 @@ pub async fn create_mention_handler<
+@@ -770,7 +774,7 @@ pub async fn create_mention_handler<
      Json(req): Json<CreateEntityMentionRequest>,
  ) -> Result<(StatusCode, Json<CreateEntityMentionResponse>), ChannelsHandlerErr> {
      let macro_user = &macro_user.authorization.user;
@@ -193,16 +189,16 @@ index bea06f691..7c3e5a4ce 100644
          state.access_service.as_ref(),
          &macro_user.macro_user_id,
          &req.source_entity_type,
-@@ -765,7 +769,7 @@ pub async fn create_mention_handler<
-         .service
+@@ -783,7 +787,7 @@ pub async fn create_mention_handler<
          .create_entity_mention(CreateEntityMentionOptions {
+             id: req.id,
              source_entity_type: req.source_entity_type,
 -            source_entity_id: req.source_entity_id,
 +            source_entity_id,
              entity_type: req.entity_type,
              entity_id: req.entity_id,
              user_id: Some(macro_user.user_context.user_id.clone()),
-@@ -820,7 +824,7 @@ pub async fn delete_mention_handler<
+@@ -838,7 +842,7 @@ pub async fn delete_mention_handler<
          .await?
          .ok_or(ChannelsHandlerErr::NotFound("entity mention not found"))?;
  
@@ -212,7 +208,6 @@ index bea06f691..7c3e5a4ce 100644
          &macro_user.macro_user_id,
          &mention.source_entity_type,
 diff --git a/crates/comms/channels/inbound/src/axum_router/test.rs b/crates/comms/channels/inbound/src/axum_router/test.rs
-index 68a248fbb..7e7aeb357 100644
 --- a/crates/comms/channels/inbound/src/axum_router/test.rs
 +++ b/crates/comms/channels/inbound/src/axum_router/test.rs
 @@ -80,6 +80,8 @@ struct TestAccessService {
@@ -266,9 +261,9 @@ index 68a248fbb..7e7aeb357 100644
          match self.mode {
              AccessMode::Allow => Ok(AccessLevel::View),
              AccessMode::Deny => Err(AccessError::Unauthorized),
-@@ -1872,3 +1888,233 @@ async fn create_channel_accepts_private_channels() {
-     assert_eq!(creates.len(), 1);
-     assert_eq!(creates[0].channel_type, CreateChannelType::Private);
+@@ -2105,3 +2121,233 @@ async fn batch_preview_refuses_more_than_the_cap_before_any_lookup() {
+     assert_eq!(over_cap.status(), StatusCode::BAD_REQUEST);
+     assert_eq!(*batches.lock().unwrap(), vec![MAX_BATCH_CHANNEL_IDS]);
  }
 +
 +/// Records the source of each mention the handler stores, and holds one stored
@@ -501,7 +496,6 @@ index 68a248fbb..7e7aeb357 100644
 +    );
 +}
 diff --git a/crates/comms/channels/outbound/src/entity_access_comment_parents.rs b/crates/comms/channels/outbound/src/entity_access_comment_parents.rs
-index 23a273ebf..ad4231cda 100644
 --- a/crates/comms/channels/outbound/src/entity_access_comment_parents.rs
 +++ b/crates/comms/channels/outbound/src/entity_access_comment_parents.rs
 @@ -54,16 +54,18 @@ impl<E: EntityAccessService> CommentParentAccess for EntityAccessCommentParents<

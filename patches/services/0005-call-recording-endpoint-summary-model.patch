@@ -1,5 +1,4 @@
 diff --git a/crates/ai/primitives/agent_loop/src/completion.rs b/crates/ai/primitives/agent_loop/src/completion.rs
-index 6c879b2..6f4b4db 100644
 --- a/crates/ai/primitives/agent_loop/src/completion.rs
 +++ b/crates/ai/primitives/agent_loop/src/completion.rs
 @@ -26,6 +26,13 @@ use {ai_usage_core::UsageContext, ai_usage_core::UsageRecorder};
@@ -17,20 +16,18 @@ index 6c879b2..6f4b4db 100644
  ///
  /// This is the simple, non-streaming path for one-shot tasks like
 diff --git a/crates/ai/primitives/agent_loop/src/lib.rs b/crates/ai/primitives/agent_loop/src/lib.rs
-index b37fb4f..c2b5f98 100644
 --- a/crates/ai/primitives/agent_loop/src/lib.rs
 +++ b/crates/ai/primitives/agent_loop/src/lib.rs
-@@ -28,7 +28,7 @@ pub use accumulator::StreamAccumulator;
- pub use agent_loop::{AgentLoop, Session};
+@@ -31,7 +31,7 @@ pub use agent_loop::{AgentLoop, Session};
+ pub use assistant_rounds::{AssistantRounds, ModelRound};
  pub use completion::{
      complete, complete_about_image, complete_with_history, complete_with_history_and_params,
 -    complete_without_truncation,
 +    complete_without_truncation, is_routable,
  };
- pub use convert::{merge_consecutive_parts, to_rig_messages, to_rig_messages_limited};
- pub use error::AgentError;
+ pub use connected_toolsets::render as render_connected_integrations;
+ pub use convert::{
 diff --git a/crates/comms/call/core/src/models.rs b/crates/comms/call/core/src/models.rs
-index 838c2a4..dae4b72 100644
 --- a/crates/comms/call/core/src/models.rs
 +++ b/crates/comms/call/core/src/models.rs
 @@ -589,6 +589,8 @@ pub struct EgressS3Config {
@@ -51,10 +48,9 @@ index 838c2a4..dae4b72 100644
      }
  }
 diff --git a/crates/comms/call/core/src/service/test.rs b/crates/comms/call/core/src/service/test.rs
-index ba80550..4280e82 100644
 --- a/crates/comms/call/core/src/service/test.rs
 +++ b/crates/comms/call/core/src/service/test.rs
-@@ -736,6 +736,7 @@ fn build_get_or_create_service_with_rtc<B: MacroEventBroker + Clone, Cn: Connect
+@@ -738,6 +738,7 @@ fn build_get_or_create_service_with_rtc<B: MacroEventBroker + Clone, Cn: Connect
              region: "us-east-1".to_string(),
              access_key: "access-key".to_string(),
              secret: "secret".to_string(),
@@ -63,7 +59,6 @@ index ba80550..4280e82 100644
      } else {
          service
 diff --git a/crates/comms/call/core/src/service/test/channel_startup.rs b/crates/comms/call/core/src/service/test/channel_startup.rs
-index d5f82d5..9581395 100644
 --- a/crates/comms/call/core/src/service/test/channel_startup.rs
 +++ b/crates/comms/call/core/src/service/test/channel_startup.rs
 @@ -165,6 +165,7 @@ async fn channel_token_does_not_wait_for_media_or_recipient_notifications() {
@@ -75,7 +70,6 @@ index d5f82d5..9581395 100644
      allow_live_recording(&mut background_repo);
      configure_repository_clone(&service.repo, background_repo);
 diff --git a/crates/comms/call/core/src/service/test/meeting_startup.rs b/crates/comms/call/core/src/service/test/meeting_startup.rs
-index 3ff8327..c342687 100644
 --- a/crates/comms/call/core/src/service/test/meeting_startup.rs
 +++ b/crates/comms/call/core/src/service/test/meeting_startup.rs
 @@ -363,6 +363,7 @@ fn test_egress_config() -> EgressS3Config {
@@ -87,7 +81,6 @@ index 3ff8327..c342687 100644
  }
  
 diff --git a/crates/comms/call/core/src/service/test/recording.rs b/crates/comms/call/core/src/service/test/recording.rs
-index cfbff43..3f22c9b 100644
 --- a/crates/comms/call/core/src/service/test/recording.rs
 +++ b/crates/comms/call/core/src/service/test/recording.rs
 @@ -131,6 +131,7 @@ fn egress_config() -> EgressS3Config {
@@ -99,7 +92,6 @@ index cfbff43..3f22c9b 100644
  }
  
 diff --git a/crates/comms/call/outbound/src/ai_call_summarizer.rs b/crates/comms/call/outbound/src/ai_call_summarizer.rs
-index 58ad3b3..dc5b932 100644
 --- a/crates/comms/call/outbound/src/ai_call_summarizer.rs
 +++ b/crates/comms/call/outbound/src/ai_call_summarizer.rs
 @@ -122,12 +122,31 @@ const CALL_NAME_MAX_CHARS: usize = 80;
@@ -164,7 +156,6 @@ index 58ad3b3..dc5b932 100644
              &user_message,
              self.recorder.as_ref(),
 diff --git a/crates/comms/call/outbound/src/livekit_rtc_client.rs b/crates/comms/call/outbound/src/livekit_rtc_client.rs
-index a4d13e4..b109484 100644
 --- a/crates/comms/call/outbound/src/livekit_rtc_client.rs
 +++ b/crates/comms/call/outbound/src/livekit_rtc_client.rs
 @@ -107,6 +107,10 @@ fn build_room_composite_egress_request(
@@ -179,7 +170,6 @@ index a4d13e4..b109484 100644
          })),
          ..Default::default()
 diff --git a/crates/comms/call/outbound/src/livekit_rtc_client/test.rs b/crates/comms/call/outbound/src/livekit_rtc_client/test.rs
-index 58492cf..6293edc 100644
 --- a/crates/comms/call/outbound/src/livekit_rtc_client/test.rs
 +++ b/crates/comms/call/outbound/src/livekit_rtc_client/test.rs
 @@ -69,12 +69,42 @@ fn room_composite_egress_uses_speaker_layout() {
@@ -226,7 +216,6 @@ index 58492cf..6293edc 100644
  async fn verify_access_token_round_trips_identity_and_room() {
      let client = client();
 diff --git a/crates/comms/call/outbound/src/pg_call_repo/test/scheduled_meeting_sessions.rs b/crates/comms/call/outbound/src/pg_call_repo/test/scheduled_meeting_sessions.rs
-index 657d042..29e416b 100644
 --- a/crates/comms/call/outbound/src/pg_call_repo/test/scheduled_meeting_sessions.rs
 +++ b/crates/comms/call/outbound/src/pg_call_repo/test/scheduled_meeting_sessions.rs
 @@ -430,6 +430,7 @@ impl Harness {
@@ -238,10 +227,9 @@ index 657d042..29e416b 100644
          .with_event_broker(events.clone());
          Ok(Self {
 diff --git a/services/document_storage_service/src/config.rs b/services/document_storage_service/src/config.rs
-index cf523b7..c2f483c 100644
 --- a/services/document_storage_service/src/config.rs
 +++ b/services/document_storage_service/src/config.rs
-@@ -84,6 +84,12 @@ maybe_env_vars! {
+@@ -82,6 +82,12 @@ maybe_env_vars! {
      /// used to build the ring-status URL included in VoIP push payloads.
      /// When unset, payloads omit the URL and native ring-status polling is off.
      pub struct CallRingStatusBaseUrl;
@@ -255,10 +243,9 @@ index cf523b7..c2f483c 100644
      pub struct CallRecordingS3Bucket;
      /// AWS region for the call recording S3 bucket.
 diff --git a/services/document_storage_service/src/server.rs b/services/document_storage_service/src/server.rs
-index c039332..8db155e 100644
 --- a/services/document_storage_service/src/server.rs
 +++ b/services/document_storage_service/src/server.rs
-@@ -1024,6 +1024,9 @@ async fn run_server() -> anyhow::Result<()> {
+@@ -1099,6 +1099,9 @@ async fn run_server() -> anyhow::Result<()> {
                  region: region.as_ref().to_string(),
                  access_key: access_key.as_ref().to_string(),
                  secret: secret.as_ref().to_string(),
@@ -268,7 +255,7 @@ index c039332..8db155e 100644
              })
          }
          _ => None,
-@@ -1058,12 +1061,20 @@ async fn run_server() -> anyhow::Result<()> {
+@@ -1133,12 +1136,20 @@ async fn run_server() -> anyhow::Result<()> {
          recording_storage,
          config.livekit_server_url.as_ref(),
      )
