@@ -95,6 +95,7 @@ Jobs that run upstream code (`build.rs`, install scripts) never hold a write tok
 ## Open points
 
 - `macro-web` uses upstream's static-build env (`MODE=development`, `VITE_LOCAL_BACKEND_ORIGIN=same-origin`), which keeps `import.meta.env.DEV` true in the bundle. Check which dev-only paths that enables before production use.
+- `macro-web` reads feature flags from `GET /flagpig/api/flags` on its own origin (`{"flags": {"<key>": true}}`, keys in upstream's `feature-flags.json`). The proxy in front must answer it; a missing key is off, and without an answer every flag is off. Point the services at the same answer with `FEATURE_FLAGS_SOURCE=flagpig` and `OVERRIDE_FLAG_PIG_URL=<origin>` (they ask `<origin>/api/flags`; only with `ENVIRONMENT=local`).
 - `agent_harness_service` sandboxes: upstream's local stack runs them on the host Docker daemon (docker socket). This image has no docker CLI on purpose; use a remote sandbox provider.
 
 ## Rules
