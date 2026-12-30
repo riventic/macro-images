@@ -1,0 +1,65 @@
+diff --git a/apps/web/src/features/block-call/component/CallRecording/CallRecordingSummary.tsx b/apps/web/src/features/block-call/component/CallRecording/CallRecordingSummary.tsx
+index a0461fe..2788ce6 100644
+--- a/apps/web/src/features/block-call/component/CallRecording/CallRecordingSummary.tsx
++++ b/apps/web/src/features/block-call/component/CallRecording/CallRecordingSummary.tsx
+@@ -6,7 +6,7 @@ import {
+ import { aiChatTheme } from '@core/component/LexicalMarkdown/theme';
+ import SparkleIcon from '@icon/system/regular/sparkle.svg';
+ import type { CallRecord } from '@service-call/client';
+-import { Spinner, Tooltip } from '@ui';
++import { Tooltip } from '@ui';
+ import { createMemo, Show } from 'solid-js';
+ 
+ export function CallRecordingSummarySection(props: {
+@@ -20,12 +20,12 @@ export function CallRecordingSummarySection(props: {
+     return trimmed.length > 0 ? trimmed : null;
+   });
+ 
+-  const isPending = createMemo(
++  const showUnavailable = createMemo(
+     () =>
+       !summary() && !props.record.isActive && props.record.transcript.length > 0
+   );
+ 
+-  const shouldShow = createMemo(() => summary() || isPending());
++  const shouldShow = createMemo(() => summary() || showUnavailable());
+ 
+   return (
+     <Show when={shouldShow()}>
+@@ -47,9 +47,8 @@ export function CallRecordingSummarySection(props: {
+           when={summary()}
+           fallback={
+             <div class="flex items-center gap-2">
+-              <Spinner />
+               <span class="text-sm text-ink-subtle">
+-                {t('calls.detailGeneratingSummary')}
++                {t('calls.detailSummaryUnavailable')}
+               </span>
+             </div>
+           }
+diff --git a/apps/web/src/lib/i18n/locales/de.ts b/apps/web/src/lib/i18n/locales/de.ts
+index 4faffc1..b5cf6c3 100644
+--- a/apps/web/src/lib/i18n/locales/de.ts
++++ b/apps/web/src/lib/i18n/locales/de.ts
+@@ -1,6 +1,9 @@
+ import type { PartialDictionary } from '../dictionary';
+ 
+ export default {
++  calls: {
++    detailSummaryUnavailable: 'Keine KI-Zusammenfassung verfügbar.',
++  },
+   channelLabels: {
+     newChannel: 'Neuer Kanal',
+     newLabel: 'Neues Label',
+diff --git a/apps/web/src/lib/i18n/locales/en/calls.ts b/apps/web/src/lib/i18n/locales/en/calls.ts
+index 7ddea63..736ccf1 100644
+--- a/apps/web/src/lib/i18n/locales/en/calls.ts
++++ b/apps/web/src/lib/i18n/locales/en/calls.ts
+@@ -206,6 +206,7 @@ export default {
+   detailCallAgain: 'Call again',
+   detailJoinCall: 'Join call',
+   detailAttribution: 'Written by Macro after the call',
++  detailSummaryUnavailable: 'No AI summary is available.',
+   detailGeneratingSummary: 'Generating summary…',
+   detailLoadingChat: 'Loading chat…',
+   detailEmptyChat: 'No messages were sent during this call.',
