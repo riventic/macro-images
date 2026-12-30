@@ -11,7 +11,7 @@ Not affiliated with or endorsed by Macro. Upstream does not publish server image
 
 ## Patches
 
-`patches/services/*.patch` are applied with `git apply` to the upstream checkout before `cargo build`, and `patches/transcriber/*.patch` to `services/transcription_service/` before the `macro-transcriber` build, each in file-name order. The patches fit the upstream version in `upstream.conf` only: a build of another tag or commit needs them ported first. A patch that does not apply fails the build; fix or drop it, never skip it. Only `macro-services` and `macro-transcriber` are patched.
+`patches/services/*.patch` are applied with `git apply` to the upstream checkout before `cargo build`, `patches/web/*.patch` before the web build, and `patches/transcriber/*.patch` to `services/transcription_service/` before the `macro-transcriber` build, each in file-name order. The patches fit the upstream version in `upstream.conf` only: a build of another tag or commit needs them ported first. A patch that does not apply fails the build; fix or drop it, never skip it. Only `macro-services`, `macro-web` and `macro-transcriber` are patched.
 
 | Patch | Why |
 |---|---|
