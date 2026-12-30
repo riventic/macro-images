@@ -1,0 +1,23 @@
+diff --git a/transcriber.py b/transcriber.py
+index 9058ec8..c62f23c 100644
+--- a/transcriber.py
++++ b/transcriber.py
+@@ -533,7 +533,6 @@ class MultiUserTranscriber:
+ 
+     async def _start_session(self, participant: rtc.RemoteParticipant) -> AgentSession:
+         session = AgentSession(vad=self.ctx.proc.userdata["vad"])
+-        is_first = len(self._sessions) == 0
+         await session.start(
+             agent=Transcriber(
+                 participant_identity=participant.identity,
+@@ -551,7 +550,9 @@ class MultiUserTranscriber:
+                 audio_output=False,
+                 participant_identity=participant.identity,
+             ),
+-            record=is_first,
++            # Egress records the room. Concurrent speakers cannot both own
++            # LiveKit's primary agent recording.
++            record=False,
+         )
+         return session
+ 
